@@ -9,6 +9,7 @@ import { redirectWithErrorMessage, redirectWithSuccessMessage } from "~/models/m
 import { displayableEnvironment } from "~/models/runtimeEnvironment.server";
 import { logger } from "~/services/logger.server";
 import { requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import { sanitizeRedirectPath } from "~/utils";
 import { sortEnvironments } from "~/utils/environmentSort";
@@ -82,6 +83,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   type ProjectWithEnvironments = NonNullable<Awaited<ReturnType<typeof loadProjectEnvironments>>>;
   let projectEnvironments: ProjectWithEnvironments["environments"];
   let projectSlug: string;
+  let organizationId: string;
 
   let _synthetic:
     | (Awaited<ReturnType<typeof findRunByIdWithMollifierFallback>> & { __synth: true })
@@ -136,6 +138,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     } as unknown as typeof run;
     projectEnvironments = orgProject.environments;
     projectSlug = orgProject.slug;
+    organizationId = entry.orgId;
   } else {
     // PG path: the run resolved from the run-ops store; fetch the env list from
     // the control plane via projectId, re-applying the org-membership gate that
@@ -149,6 +152,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     }
     projectEnvironments = project.environments;
     projectSlug = project.slug;
+    organizationId = project.organizationId;
   }
 
   if (!run) {
@@ -187,7 +191,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   const [payload, regionsResult] = await Promise.all([
     prettyPrintPacket(run.payload, run.payloadType),
-    // Raw impersonation, not `hasAdminDisplayAccess`: this list is the replay
+    // Not `hasAdminDisplayAccess`: this list is the replay
     // dialog's region picker, so it decides what the submitted form can select
     // — and the run's own region is returned separately, so dropping entries
     // can leave the current value off the list. "View as user" only changes
@@ -195,7 +199,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     new RegionsPresenter().call({
       userId,
       projectSlug,
-      isAdmin: user.admin || user.isImpersonating,
+      isAdmin: await hasOrgAdminAccess(request, user, organizationId),
     }),
   ]);
 
@@ -253,6 +257,7 @@ function loadProjectEnvironments(where: Prisma.ProjectWhereInput, userId: string
     where,
     select: {
       slug: true,
+      organizationId: true,
       environments: {
         select: {
           id: true,

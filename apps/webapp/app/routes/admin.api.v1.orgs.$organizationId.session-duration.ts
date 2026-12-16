@@ -36,7 +36,10 @@ const RequestBodySchema = z.object({
 });
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, {
+    capability: "BACK_OFFICE_EDIT",
+    organizationId: params.organizationId,
+  });
 
   const { organizationId } = ParamsSchema.parse(params);
   let rawBody: unknown;

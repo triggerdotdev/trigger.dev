@@ -75,7 +75,7 @@ const SearchParams = z.object({
 });
 
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" } },
   async ({ user, request }) => {
     const searchParams = createSearchParams(request.url, SearchParams);
     if (!searchParams.success) throw new Error(searchParams.error);
@@ -102,7 +102,7 @@ export const loader = dashboardLoader(
 );
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" } },
   async ({ user, request }) => {
     const userId = user.id;
     const formData = await request.formData();

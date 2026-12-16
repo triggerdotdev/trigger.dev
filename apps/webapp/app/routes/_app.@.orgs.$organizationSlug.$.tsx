@@ -10,6 +10,7 @@ import {
   clearImpersonation,
   findImpersonationTarget,
   requireAdminDashboardEnabled,
+  requireImpersonationAccess,
   startImpersonation,
 } from "~/models/admin.server";
 import { logger } from "~/services/logger.server";
@@ -46,11 +47,6 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     throw await clearImpersonation(request, `${url.pathname}${url.search}`);
   }
 
-  // Only admins can impersonate
-  if (!user.admin) {
-    throw redirect("/");
-  }
-
   const path = params["*"] ?? "";
   const organizationSlug = params.organizationSlug;
 
@@ -60,6 +56,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     logger.debug("Exiting impersonation mode");
     throw await clearImpersonation(request, "/admin");
   }
+
+  // Admins, and staff with a live grant on this org.
+  await requireImpersonationAccess(request, organizationSlug, user);
 
   // Starting impersonation is a state change, so it only happens straight away
   // for an unambiguously same-origin navigation — that is what stops a
@@ -149,10 +148,6 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return clearImpersonation(request, `${url.pathname}${url.search}`);
   }
 
-  if (!user.admin) {
-    return redirect("/");
-  }
-
   // The consent page posts from our own origin, so this holds. Re-applied here
   // so another site cannot drive the POST either.
   if (!isSameOriginNavigation(request, loginOriginForRequest(request))) {
@@ -170,6 +165,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
   if (!organizationSlug) {
     return clearImpersonation(request, "/admin");
   }
+
+  await requireImpersonationAccess(request, organizationSlug, user);
 
   // The consent form posts to an explicit absolute path (see
   // `impersonationConsentPostBackPath`), so the organization slug, the splat

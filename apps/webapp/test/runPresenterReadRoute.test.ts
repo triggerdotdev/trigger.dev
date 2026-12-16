@@ -187,6 +187,7 @@ describe("RunPresenter run read seam (single-DB, real PG)", () => {
       const presenter = new RunPresenter(prisma);
       const result = await presenter.call({
         userId: user.id,
+        organizationSlug: organization.slug,
         projectSlug: project.slug,
         environmentSlug: runtimeEnvironment.slug,
         runFriendlyId: friendlyId,
@@ -251,6 +252,7 @@ describe("RunPresenter run read seam (single-DB, real PG)", () => {
       const presenter = new RunPresenter(sentinel);
       const result = await presenter.call({
         userId: user.id,
+        organizationSlug: organization.slug,
         projectSlug: project.slug,
         environmentSlug: runtimeEnvironment.slug,
         runFriendlyId: friendlyId,
@@ -268,7 +270,10 @@ describe("RunPresenter run read seam (single-DB, real PG)", () => {
     setCurrentPrisma(prisma);
 
     const suffix = uniqueSuffix("notfound");
-    const { user, project, runtimeEnvironment } = await seedOrgProjectEnvMember(prisma, suffix);
+    const { user, organization, project, runtimeEnvironment } = await seedOrgProjectEnvMember(
+      prisma,
+      suffix
+    );
 
     const missingFriendlyId = `run_${generateRunOpsId()}`;
 
@@ -276,9 +281,53 @@ describe("RunPresenter run read seam (single-DB, real PG)", () => {
     await expect(
       presenter.call({
         userId: user.id,
+        organizationSlug: organization.slug,
         projectSlug: project.slug,
         environmentSlug: runtimeEnvironment.slug,
         runFriendlyId: missingFriendlyId,
+        showDeletedLogs: false,
+        showDebug: false,
+      })
+    ).rejects.toThrow(RunNotInPgError);
+  });
+
+  // Catches: a member of two orgs reading one org's run under the other org's URL.
+  postgresTest("a run outside the URL's org is not found", async ({ prisma }) => {
+    setCurrentPrisma(prisma);
+
+    const suffix = uniqueSuffix("otherorg");
+    const { user, organization, project, runtimeEnvironment } = await seedOrgProjectEnvMember(
+      prisma,
+      suffix
+    );
+    const otherOrg = await prisma.organization.create({
+      data: {
+        title: `other-${suffix}`,
+        slug: `other-${suffix}`,
+        members: { create: { userId: user.id, role: "ADMIN" } },
+      },
+    });
+
+    const id = generateRunOpsId();
+    const friendlyId = `run_${id}`;
+    await seedRun(
+      prisma,
+      { id, friendlyId },
+      {
+        runtimeEnvironmentId: runtimeEnvironment.id,
+        projectId: project.id,
+        organizationId: organization.id,
+      }
+    );
+
+    const presenter = new RunPresenter(prisma);
+    await expect(
+      presenter.call({
+        userId: user.id,
+        organizationSlug: otherOrg.slug,
+        projectSlug: project.slug,
+        environmentSlug: runtimeEnvironment.slug,
+        runFriendlyId: friendlyId,
         showDeletedLogs: false,
         showDebug: false,
       })
@@ -310,6 +359,7 @@ describe("RunPresenter run read seam (single-DB, real PG)", () => {
     await expect(
       presenter.call({
         userId: user.id,
+        organizationSlug: organization.slug,
         projectSlug: project.slug,
         // Seeded env slug is `env-${suffix}`; pass a different slug.
         environmentSlug: `other-${suffix}`,

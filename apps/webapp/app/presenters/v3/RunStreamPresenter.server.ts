@@ -27,9 +27,9 @@ export class RunStreamPresenter {
       timeout: STREAM_TIMEOUT,
       interval: PING_INTERVAL,
       handler: async (context) => {
-        const runFriendlyId = context.params.runParam;
+        const { runParam: runFriendlyId, organizationSlug, projectParam } = context.params;
 
-        if (!runFriendlyId) {
+        if (!runFriendlyId || !organizationSlug || !projectParam) {
           throw new Response("Missing runParam", { status: 400 });
         }
 
@@ -53,14 +53,15 @@ export class RunStreamPresenter {
           }
         );
 
-        // Authorize on the control-plane DB, keyed by the run's project. A non-member
-        // (or unresolvable project) is treated as no-access: traceId stays null.
+        // Authorize on the control-plane DB, keyed by the run's project, which must be the URL's
+        // project and org. A non-member (or unresolvable project) is treated as no-access.
         let authorized = false;
         if (run) {
           const authorizedProject = await prismaClient.project.findFirst({
             where: {
               id: run.projectId,
-              organization: { members: { some: { userId } } },
+              slug: projectParam,
+              organization: { slug: organizationSlug, members: { some: { userId } } },
             },
             select: { id: true },
           });
@@ -83,7 +84,11 @@ export class RunStreamPresenter {
               // entry carries the owning org's id.
               const isMember = entry
                 ? (await prismaClient.orgMember.findFirst({
-                    where: { organizationId: entry.orgId, userId },
+                    where: {
+                      organizationId: entry.orgId,
+                      organization: { slug: organizationSlug },
+                      userId,
+                    },
                     select: { id: true },
                   })) !== null
                 : false;

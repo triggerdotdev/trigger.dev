@@ -3,6 +3,7 @@ import { prisma } from "~/db.server";
 import { getUsersInvites } from "~/models/member.server";
 import { SelectBestEnvironmentPresenter } from "~/presenters/SelectBestEnvironmentPresenter.server";
 import { requireUser } from "~/services/session.server";
+import { staffLandingPath } from "~/services/staffAccessPages.server";
 import {
   invitesPath,
   newOrganizationPath,
@@ -45,6 +46,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     if (organization) {
       return redirect(newProjectPath(organization));
     }
+
+    // Staff with no org of their own work from their grants.
+    const staffPath = await staffLandingPath(user);
+    if (staffPath) return redirect(staffPath);
 
     //this should only happen if the user has no projects, and no invites
     return redirect(newOrganizationPath());

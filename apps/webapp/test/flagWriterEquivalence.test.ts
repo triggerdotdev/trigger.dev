@@ -300,6 +300,15 @@ describe("what each flag writer stores", () => {
       recorded.push(change);
     });
     const ctx = await seed(prisma);
+    // The admin routes check the real user behind the impersonation, so it must exist.
+    await prisma.user.create({
+      data: {
+        id: "user_staff",
+        email: "staff@example.test",
+        authenticationMethod: "MAGIC_LINK",
+        admin: true,
+      },
+    });
     session.impersonatorUserId = "user_staff";
     try {
       expect((await orgV2(ctx, "plain", { hasDocsPanel: false })).status).toBe(200);

@@ -6,7 +6,7 @@ import { env } from "~/env.server";
 import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   if (request.method !== "POST") {
     return json({ error: "Method not allowed" }, { status: 405, headers: { Allow: "POST" } });

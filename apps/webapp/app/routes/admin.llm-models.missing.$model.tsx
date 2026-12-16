@@ -14,7 +14,7 @@ const ParamsSchema = z.object({
 });
 
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true }, params: ParamsSchema },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" }, params: ParamsSchema },
   async ({ params, request }) => {
     // Model name is URL-encoded in the URL param
     const modelName = decodeURIComponent(params.model);

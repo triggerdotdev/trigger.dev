@@ -9,13 +9,18 @@ import {
 } from "~/services/platformNotifications.server";
 
 type AdminUser = { id: string; admin: boolean };
-type AuthError = { status: number; message: string; code?: string };
+type AuthError = { status: number; message: string; code?: string; retryAfterSeconds?: number };
 
 async function authenticateAdmin(request: Request): Promise<Result<AdminUser, AuthError>> {
-  const result = await authenticateAdminRequest(request);
+  const result = await authenticateAdminRequest(request, { capability: "PLATFORM_CONFIG" });
   return result.ok
     ? ok({ id: result.user.id, admin: result.user.admin })
-    : err({ status: result.status, message: result.message, code: result.code });
+    : err({
+        status: result.status,
+        message: result.message,
+        code: result.code,
+        retryAfterSeconds: result.status === 503 ? result.retryAfterSeconds : undefined,
+      });
 }
 
 async function handleAction({ request }: ActionFunctionArgs) {
@@ -25,9 +30,12 @@ async function handleAction({ request }: ActionFunctionArgs) {
 
   const authResult = await authenticateAdmin(request);
   if (authResult.isErr()) {
-    const { status, message, code } = authResult.error;
+    const { status, message, code, retryAfterSeconds } = authResult.error;
     // `code` says why, e.g. the token expired, so a client can act on it.
-    return json(code ? { error: message, code } : { error: message }, { status });
+    return json(code ? { error: message, code } : { error: message }, {
+      status,
+      headers: retryAfterSeconds ? { "Retry-After": String(retryAfterSeconds) } : undefined,
+    });
   }
 
   let body: unknown;

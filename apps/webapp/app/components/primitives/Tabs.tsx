@@ -22,6 +22,8 @@ export type TabsProps = {
     label: string;
     to: string;
     end?: boolean;
+    /** Shows the tab as current on a page outside its path, such as a detail page it leads to. */
+    active?: boolean;
   }[];
   className?: string;
   layoutId: string;
@@ -38,6 +40,7 @@ export function Tabs({ tabs, className, layoutId, variant = "underline" }: TabsP
           layoutId={layoutId}
           variant={variant}
           end={tab.end ?? true}
+          active={tab.active}
         >
           {tab.label}
         </TabLink>
@@ -87,12 +90,14 @@ function TabLink({
   layoutId,
   variant = "underline",
   end = true,
+  active: forceActive,
 }: {
   to: string;
   children: ReactNode;
   layoutId: string;
   variant?: Variants;
   end?: boolean;
+  active?: boolean;
 }) {
   if (variant === "segmented") {
     return (
@@ -102,7 +107,7 @@ function TabLink({
         end={end}
       >
         {({ isActive, isPending }) => {
-          const active = isActive || isPending;
+          const active = forceActive || isActive || isPending;
           return (
             <>
               <div className="relative z-10 flex h-full w-full items-center justify-center px-3 py-[0.13rem]">
@@ -135,7 +140,7 @@ function TabLink({
     return (
       <NavLink to={to} className="group/tab flex h-full flex-col focus-custom" end={end}>
         {({ isActive, isPending }) => {
-          const active = isActive || isPending;
+          const active = forceActive || isActive || isPending;
           return (
             <>
               <div className="flex flex-1 items-center">
@@ -174,7 +179,7 @@ function TabLink({
         end={end}
       >
         {({ isActive, isPending }) => {
-          const active = isActive || isPending;
+          const active = forceActive || isActive || isPending;
           return (
             <span
               className={cn(
@@ -194,19 +199,18 @@ function TabLink({
   return (
     <NavLink to={to} className="group/tab flex flex-col items-center pt-1 focus-custom" end={end}>
       {({ isActive, isPending }) => {
+        const active = forceActive || isActive || isPending;
         return (
           <>
             <span
               className={cn(
                 "text-sm transition duration-200",
-                isActive || isPending
-                  ? "text-text-bright"
-                  : "text-text-dimmed hover:text-text-bright"
+                active ? "text-text-bright" : "text-text-dimmed hover:text-text-bright"
               )}
             >
               {children}
             </span>
-            {isActive || isPending ? (
+            {active ? (
               <motion.div
                 layoutId={layoutId}
                 transition={{ type: "spring", stiffness: 500, damping: 30 }}

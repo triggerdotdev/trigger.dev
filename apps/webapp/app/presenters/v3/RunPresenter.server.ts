@@ -46,6 +46,7 @@ export class RunPresenter {
 
   public async call({
     userId,
+    organizationSlug,
     projectSlug,
     environmentSlug,
     runFriendlyId,
@@ -54,6 +55,7 @@ export class RunPresenter {
     selectedSpanId,
   }: {
     userId: string;
+    organizationSlug: string;
     projectSlug: string;
     environmentSlug: string;
     runFriendlyId: string;
@@ -129,7 +131,7 @@ export class RunPresenter {
       where: {
         id: run.projectId,
         slug: projectSlug,
-        organization: { members: { some: { userId } } },
+        organization: { slug: organizationSlug, members: { some: { userId } } },
       },
       select: { id: true },
     });

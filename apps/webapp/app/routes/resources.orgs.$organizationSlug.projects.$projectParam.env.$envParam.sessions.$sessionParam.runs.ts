@@ -14,6 +14,7 @@ import { findSessionForRunsView } from "~/presenters/v3/sessionRunsAccess.server
 import { runsPageRequestKind } from "~/presenters/v3/sessionTraceRequestKind";
 import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { requestFeature, viewerOf } from "~/services/requestFeature.server";
+import { canSeeDeletedLogs } from "~/services/staffAccessRoute.server";
 import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 import { runStore } from "~/v3/runStore.server";
@@ -41,7 +42,7 @@ export const loader = dashboardLoader(
     authorization: { action: "read", resource: { type: "sessions" } },
     feature: "session.trace",
   },
-  async ({ params, searchParams, user }) => {
+  async ({ params, searchParams, user, request }) => {
     requestFeature.describe({ kind: runsPageRequestKind(searchParams), viewer: viewerOf(user) });
 
     const access = await findSessionForRunsView({
@@ -67,7 +68,7 @@ export const loader = dashboardLoader(
       pageSize: searchParams["page[size]"],
       after: searchParams["page[after]"],
       runFriendlyId: searchParams.run,
-      showDeletedLogs: user.isImpersonating,
+      showDeletedLogs: await canSeeDeletedLogs(request, user, { slug: params.organizationSlug }),
     });
     if (!page) return notFound("Run not in session");
 

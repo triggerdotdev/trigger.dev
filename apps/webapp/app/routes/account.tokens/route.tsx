@@ -61,6 +61,7 @@ import {
 } from "~/services/personalAccessToken.server";
 import { requireRecentMfa } from "~/services/mfa/mfaPolicy.server";
 import { requireUserId } from "~/services/session.server";
+import { staffBoundTokens } from "~/services/staffAccess.server";
 import { apiKeyExpiryDay, apiKeyExpiryTimestamp } from "~/utils/apiKeyExpiry";
 import { hasConnectionTypes, mcpClientKindLabel } from "~/utils/mcpClient";
 import { docsPath, personalAccessTokensPath } from "~/utils/pathBuilder";
@@ -124,10 +125,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   await requireRecentMfa(request, { userId, action: "accessTokens" });
 
   try {
-    const [personalAccessTokens, { roles, userRoleId, orgId: _orgId }] = await Promise.all([
-      getValidPersonalAccessTokens(userId),
-      loadSystemRolesForUser(userId),
-    ]);
+    const [personalAccessTokens, { roles, userRoleId, orgId: _orgId }, bindings] =
+      await Promise.all([
+        getValidPersonalAccessTokens(userId),
+        loadSystemRolesForUser(userId),
+        staffBoundTokens(userId),
+      ]);
 
     // Default the role picker to the user's own role in their primary
     // org so a freshly-created PAT isn't more privileged than the
@@ -157,9 +160,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       return new Map<string, string[]>();
     });
     const withBlocks = personalAccessTokens.map(({ mcpClient, ...pat }) => {
-      if (!mcpClient) return { ...pat, mcpClient: null, blockedIn: [] };
+      const boundTo = bindings.find((binding) => binding.tokenId === pat.id) ?? null;
+      if (!mcpClient) return { ...pat, mcpClient: null, blockedIn: [], boundTo };
       const { id, ...client } = mcpClient;
-      return { ...pat, mcpClient: client, blockedIn: blocking.get(id) ?? [] };
+      return { ...pat, mcpClient: client, blockedIn: blocking.get(id) ?? [], boundTo };
     });
 
     const showMaxRole = await rbac.isUsingPlugin();
@@ -354,6 +358,9 @@ export default function Page() {
                           {personalAccessToken.name}
                           {personalAccessToken.blockedIn.length > 0 && (
                             <McpBlockedIndicator blockedIn={personalAccessToken.blockedIn} />
+                          )}
+                          {personalAccessToken.boundTo && (
+                            <StaffGrantBadge boundTo={personalAccessToken.boundTo} />
                           )}
                         </span>
                       </TableCell>
@@ -717,6 +724,29 @@ function RevokePersonalAccessToken({
       content="Revoke token…"
       side="left"
       disableHoverableContent
+    />
+  );
+}
+
+/** A token bound to a staff access grant also calls the admin API under it, until the grant ends. */
+function StaffGrantBadge({ boundTo }: { boundTo: { scopeLabel: string; expiresAt: Date } }) {
+  return (
+    <SimpleTooltip
+      button={
+        <Badge
+          variant="extra-small"
+          className="block max-w-[14rem] truncate leading-[14px] text-warning"
+        >
+          Bound to {boundTo.scopeLabel}
+        </Badge>
+      }
+      content={
+        <span>
+          Bound to your staff access grant for {boundTo.scopeLabel}. Until the grant ends (
+          <DateTime date={boundTo.expiresAt} />) this token also calls the admin API the grant
+          allows. Unbind it on the Staff access page.
+        </span>
+      }
     />
   );
 }

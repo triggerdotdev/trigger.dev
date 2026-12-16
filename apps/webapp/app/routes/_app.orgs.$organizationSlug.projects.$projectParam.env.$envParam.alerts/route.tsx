@@ -44,6 +44,7 @@ import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { rbac } from "~/services/rbac.server";
 import { getImpersonationState } from "~/services/impersonation.server";
 import { hasAdminDisplayAccess, requireUserId } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { canAccessDashboardAgent } from "~/v3/canAccessDashboardAgent.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
 import {
@@ -154,12 +155,15 @@ export const loader = dashboardLoader(
 
     const searchParams = new URL(request.url).searchParams;
     const [agentAvailable, legacy, list] = await Promise.all([
-      getImpersonationState(request, user.id).then(({ isViewingAsUser }) => {
-        const showAdminUi = hasAdminDisplayAccess({ ...user, isViewingAsUser });
+      getImpersonationState(request, user.id).then(async ({ isViewingAsUser }) => {
+        const showAdminUi = hasAdminDisplayAccess(
+          { ...user, isViewingAsUser },
+          await hasOrgAdminAccess(request, user, project.organizationId)
+        );
         return canAccessDashboardAgent({
           userId: user.id,
-          isAdmin: showAdminUi && user.admin,
-          isImpersonating: showAdminUi && user.isImpersonating,
+          // Admin, admin impersonating, or ORG_ADMIN_UI in this org, unless viewing as the user.
+          isAdmin: showAdminUi,
         });
       }),
       hasLegacyAlerts(project.id),

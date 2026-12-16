@@ -26,6 +26,7 @@ import { ssoController } from "~/services/sso.server";
 import { isUsingCouponsPlugin } from "~/services/coupons.server";
 import { canManageBillingLimits } from "~/services/routeBuilders/permissions.server";
 import { requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { telemetry } from "~/services/telemetry.server";
 import { organizationPath } from "~/utils/pathBuilder";
 import {
@@ -174,6 +175,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     usingAuditLogPlugin,
     unpaidInvoices,
     freeCredit,
+    orgAdminAccess,
   ] = await Promise.all([
     rbac
       .authenticateSession(request, {
@@ -218,6 +220,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
           ])
         : undefined
     ),
+    // Asked once here for the whole page; a customer makes no plugin call.
+    hasOrgAdminAccess(request, user, organization.id),
   ]);
   const userCanManageBillingLimits = sessionAuth.ok
     ? canManageBillingLimits(sessionAuth.ability)
@@ -294,6 +298,8 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     isUsingSsoPlugin,
     isUsingCouponsPlugin: usingCouponsPlugin,
     isUsingAuditLogPlugin: usingAuditLogPlugin,
+    // Admin-only views in this org (`useHasAdminAccess`), before the "view as user" toggle.
+    hasOrgAdminAccess: orgAdminAccess,
   });
 };
 

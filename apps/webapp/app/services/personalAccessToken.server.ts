@@ -49,6 +49,8 @@ import { personalAccessTokensPath } from "~/utils/pathBuilder";
 import { PERSONAL_ACCESS_TOKEN_EXPIRING_SOON_DAYS } from "./personalAccessTokenExpiryEmails.server";
 import type { AdminAuditSourceEndpoint, AuditLogActor, AuditLogSource } from "@trigger.dev/plugins";
 import { auditLogs } from "./auditLogs/auditLogs.server";
+import { logStaffRefusal, staffTokenAccess } from "./staffAccess.server";
+import { type AdminApiAccess, decideAdminApiAccess } from "./staffAccessDecision";
 
 const tokenValueLength = 40;
 //lowercase only, removed 0 and l to avoid confusion
@@ -495,7 +497,11 @@ export async function authenticateApiRequestWithPersonalAccessToken(
 
 export type AdminAuthenticationResult =
   | { ok: true; user: User }
-  | { ok: false; status: 401 | 403; message: string; code?: string };
+  | { ok: false; status: 401 | 403; message: string; code?: string }
+  /** The staff access plugin couldn't answer: not a refusal, so the client retries. */
+  | { ok: false; status: 503; message: string; code?: string; retryAfterSeconds: number };
+
+export type { AdminApiAccess };
 
 /**
  * Authenticates a request via personal access token and checks the user is
@@ -504,7 +510,8 @@ export type AdminAuthenticationResult =
  * context. See `requireAdminApiRequest` for the Remix loader/action wrapper.
  */
 export async function authenticateAdminRequest(
-  request: Request
+  request: Request,
+  access: AdminApiAccess
 ): Promise<AdminAuthenticationResult> {
   const authResult = await authenticateApiRequestWithPersonalAccessToken(request);
 
@@ -527,21 +534,48 @@ export async function authenticateAdminRequest(
     return { ok: false, status: 401, message: "Invalid or Missing API key" };
   }
 
-  noteAdminRequest(request, {
-    actor: {
-      kind: "user_pat",
-      userId: user.id,
-      email: user.email,
-      isAdmin: user.admin,
-      tokenId: authResult.tokenId,
-    },
-    captureBody: user.admin,
-  });
+  const actor = {
+    kind: "user_pat" as const,
+    userId: user.id,
+    email: user.email,
+    isAdmin: user.admin,
+    tokenId: authResult.tokenId,
+  };
+  noteAdminRequest(request, { actor, captureBody: false });
 
-  if (!user.admin) {
+  // Admins pass every route. Anyone else needs this token bound to a live grant of theirs with the
+  // route's capability (and org); the plugin decides.
+  const decision = await decideAdminApiAccess({
+    user,
+    tokenId: authResult.tokenId,
+    access,
+    tokenAccess: staffTokenAccess,
+  });
+  if (decision.level === "none") {
+    logStaffRefusal({
+      userId: user.id,
+      tokenId: authResult.tokenId,
+      path: new URL(request.url).pathname,
+      capability: "capability" in access ? access.capability : undefined,
+      reason: decision.reason,
+    });
+    if (decision.reason === "plugin_error" || decision.reason === "plugin_timeout") {
+      return {
+        ok: false,
+        status: 503,
+        message: "Staff access is unavailable. Try again.",
+        retryAfterSeconds: 5,
+      };
+    }
+    // Generic on purpose: why it was refused is only in the log line above.
     return { ok: false, status: 403, message: "You must be an admin to perform this action" };
   }
 
+  // Allowed: record the body, and the grant that allowed it beside the token id.
+  noteAdminRequest(request, {
+    actor: decision.level === "grant" ? { ...actor, staffGrantId: decision.grantId } : actor,
+    captureBody: true,
+  });
   return { ok: true, user };
 }
 
@@ -551,13 +585,19 @@ export async function authenticateAdminRequest(
  * branch. Uses `new Response` directly to avoid coupling this module to
  * `@remix-run/server-runtime`.
  */
-export async function requireAdminApiRequest(request: Request): Promise<User> {
-  const result = await authenticateAdminRequest(request);
+export async function requireAdminApiRequest(
+  request: Request,
+  access: AdminApiAccess
+): Promise<User> {
+  const result = await authenticateAdminRequest(request, access);
 
   if (!result.ok) {
     throw new Response(JSON.stringify({ error: result.message, code: result.code }), {
       status: result.status,
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(result.status === 503 && { "Retry-After": String(result.retryAfterSeconds) }),
+      },
     });
   }
 

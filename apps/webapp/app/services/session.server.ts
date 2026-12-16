@@ -1,18 +1,36 @@
 import { redirect } from "@remix-run/node";
 import { prisma, type PrismaClientOrTransaction } from "~/db.server";
 import { getUserById } from "~/models/user.server";
+import { getHttpContext } from "./httpAsyncStorage.server";
 import { sanitizeRedirectPath } from "~/utils";
 import { extractClientIp } from "~/utils/extractClientIp.server";
 import { authenticator } from "./auth.server";
 import {
   getImpersonationId,
+  getImpersonationStaffGrant,
   getImpersonationState,
   getSupportAccessDenial,
+  getSupportAccessOrgSlugs,
+  isSupportAccessSessionOver,
 } from "./impersonation.server";
-import { redirectWithErrorMessage } from "~/models/message.server";
-import { type SupportAccessDecision } from "~/utils/impersonationState";
+import { logStaffRefusal, staffAccess, staffGrantEnd } from "./staffAccess.server";
+import {
+  keepsStaffImpersonation,
+  staffAccessUnavailableResponse,
+  staffSessionOutcome,
+  lapsedStaffSessionMessage,
+  lapsedStaffSessionResponse,
+} from "./staffAccessDecision";
+import {
+  commitSession as commitMessageSession,
+  getSession as getMessageSession,
+  redirectWithErrorMessage,
+  setErrorMessage,
+} from "~/models/message.server";
+import { type SupportAccessDenial } from "~/utils/impersonationState";
 import { checkSession } from "./accessPolicy.server";
 import { noteSessionAuthentication } from "./auditLogs/auditContext.server";
+import { noteAdminRequest } from "./adminAudit/adminAuditContext.server";
 import { logger } from "./logger.server";
 import { enforceMfaSetup } from "./mfa/mfaPolicy.server";
 import {
@@ -26,6 +44,7 @@ import {
 } from "./sessionDuration.server";
 import { commitSession, getUserSession } from "./sessionStorage.server";
 import { revalidateSsoSession } from "./ssoSessionRevalidation.server";
+import { claimStaffSessionEnd } from "./staffSessionEnd.server";
 
 /**
  * Logs the user out when their session has lived past `User.nextSessionEnd`.
@@ -80,10 +99,7 @@ export async function maybeAutoLogout(
 
 // Pages outside a Support Access session go back to its org; data requests get a 403.
 // Never-allowed pages get a 403 too, since the session's org can redirect to them.
-async function supportAccessDenialResponse(
-  request: Request,
-  denial: Extract<SupportAccessDecision, { type: "deny" }>
-) {
+async function supportAccessDenialResponse(request: Request, denial: SupportAccessDenial) {
   const url = new URL(request.url);
   const isResourceRequest = /^\/(?:resources|api)\//i.test(url.pathname);
   const isPageNavigation =
@@ -111,7 +127,25 @@ export async function getImpersonatorUserId(request: Request): Promise<string | 
   return authUser?.userId;
 }
 
+// Only an admin may act as an admin: a grant holder impersonating one would get the admin's powers.
+async function impersonatesAdmin(
+  request: Request,
+  realUserId: string,
+  impersonatedUserId: string
+): Promise<boolean> {
+  const target = await getUserById(impersonatedUserId);
+  if (target && !target.admin) return false;
+  logStaffRefusal({
+    userId: realUserId,
+    reason: "target_is_admin",
+    path: new URL(request.url).pathname,
+  });
+  return true;
+}
+
 export async function getUserId(request: Request): Promise<string | undefined> {
+  await endOverSupportAccessSession(request);
+  const staffUser = await endLapsedStaffSession(request);
   const impersonatedUserId = await getImpersonationId(request);
 
   if (!impersonatedUserId) {
@@ -119,7 +153,10 @@ export async function getUserId(request: Request): Promise<string | undefined> {
     if (denial) {
       const authUser = await authenticator.isAuthenticated(request);
       const realUser = authUser?.userId ? await getUserById(authUser.userId) : null;
-      if (realUser?.admin) throw await supportAccessDenialResponse(request, denial);
+      // A grant holder's session is kept to its org the same way an admin's is.
+      if (realUser?.admin || (realUser && (await getImpersonationStaffGrant(request)))) {
+        throw await supportAccessDenialResponse(request, denial);
+      }
     }
   }
 
@@ -133,13 +170,33 @@ export async function getUserId(request: Request): Promise<string | undefined> {
     if (!authUser?.userId) return undefined;
     // The real user's session is checked whether or not they are still an admin.
     await enforceSessionPolicy(request, authUser.userId);
-    const realUser = await getUserById(authUser.userId);
+    const realUser =
+      staffUser?.id === authUser.userId ? staffUser : await getUserById(authUser.userId);
     if (realUser?.admin) {
       await maybeAutoLogout(request, realUser, impersonatedUserId);
       return sessionUserId(request, impersonatedUserId, authUser.userId);
     }
+    const kept =
+      realUser && !(await impersonatesAdmin(request, realUser.id, impersonatedUserId))
+        ? await keepsStaffImpersonation({
+            realUser,
+            sessionGrant: await getImpersonationStaffGrant(request),
+            staffAccess: (user, organizationId, capability) =>
+              staffAccess(user, organizationId, capability, request),
+          })
+        : undefined;
+    if (realUser && kept && kept.level !== "none") {
+      // Audit names the grant that allows the session now, which may not be the one it started under.
+      if (kept.level === "grant") {
+        noteAdminRequest(request, { captureBody: false, staffGrantId: kept.grantId });
+      }
+      await maybeAutoLogout(request, realUser, impersonatedUserId);
+      // A grant gives no admin MFA exemption: the staff member's own orgs' MFA requirement applies.
+      await enforceMfaSetup(request, authUser.userId);
+      return sessionUserId(request, impersonatedUserId, authUser.userId);
+    }
     if (realUser) await maybeAutoLogout(request, realUser);
-    // No longer an admin: they act as themselves, so their orgs' MFA requirement applies.
+    // Not an admin and no live grant: they act as themselves, so their orgs' MFA requirement applies.
     await enforceMfaSetup(request, authUser.userId);
     return sessionUserId(request, authUser.userId);
   }
@@ -158,6 +215,135 @@ export async function getUserId(request: Request): Promise<string | undefined> {
   }
   return authUser?.userId;
 }
+
+/**
+ * Once a staff member's grant ends, their Support Access session would keep them confined to the
+ * org while they act as themselves. Any request ends that session; see `lapsedStaffSessionResponse`.
+ * Returns the signed-in user it loaded, so `getUserId` doesn't load them again.
+ */
+async function endLapsedStaffSession(request: Request) {
+  const sessionGrant = await getImpersonationStaffGrant(request);
+  if (!sessionGrant) return undefined;
+  const authUser = await authenticator.isAuthenticated(request);
+  const realUser = authUser?.userId ? await getUserById(authUser.userId) : null;
+  if (!realUser || realUser.admin) return realUser ?? undefined;
+  const kept = await keepsStaffImpersonation({
+    realUser,
+    sessionGrant,
+    staffAccess: (user, organizationId, capability) =>
+      staffAccess(user, organizationId, capability, request),
+  });
+  const outcome = staffSessionOutcome(kept);
+  if (outcome === "keep") return realUser;
+  // The plugin couldn't answer: that is not a refusal, so the session and its audit trail stay.
+  if (outcome === "retry") {
+    logger.warn("Support Access session kept: staff access check unavailable", {
+      userId: realUser.id,
+      ...sessionGrant,
+      reason: kept.level === "none" ? kept.reason : undefined,
+    });
+    throw staffAccessUnavailableResponse();
+  }
+  // Once per HTTP request: a document request runs several loaders, each with its own Request.
+  const key: object = getHttpContext() ?? request;
+  let ended = endedSessions.get(key);
+  if (!ended) {
+    endedSessions.set(key, (ended = endLapsedSession(request, realUser, sessionGrant)));
+  }
+  throw lapsedStaffSessionResponse(request, await ended);
+}
+
+/**
+ * A timed session whose end has passed, for admins and grant holders alike: the cookie outlives it
+ * by a short grace so that the next request ends it, audits the end and says so.
+ */
+async function endOverSupportAccessSession(request: Request) {
+  if (!(await isSupportAccessSessionOver(request))) return;
+  const authUser = await authenticator.isAuthenticated(request);
+  const realUser = authUser?.userId ? await getUserById(authUser.userId) : null;
+  if (!realUser) return;
+  const key: object = getHttpContext() ?? request;
+  let ended = endedSessions.get(key);
+  if (!ended) endedSessions.set(key, (ended = endOverSession(request, realUser)));
+  throw lapsedStaffSessionResponse(request, await ended);
+}
+
+async function endOverSession(
+  request: Request,
+  realUser: { id: string; admin: boolean }
+): Promise<{ setCookies: string[]; location: string }> {
+  const [organizationSlug] = (await getSupportAccessOrgSlugs(request)) ?? [];
+  const first = await claimStaffSessionEnd(realUser.id, `over:${organizationSlug}`);
+  if (first) {
+    logger.info("Support Access session ended: its time is up", {
+      userId: realUser.id,
+      organizationSlug,
+    });
+  }
+  // Loaded here: admin.server and staffAccessPages.server import this module.
+  const [{ endImpersonationSession }, { staffAccessPagePath }] = await Promise.all([
+    import("~/models/admin.server"),
+    import("./staffAccessPages.server"),
+  ]);
+  const sessionCookie = await endImpersonationSession(request, { audit: first });
+  const [org, pagePath] = await Promise.all([
+    organizationSlug
+      ? prisma.organization.findFirst({
+          where: { slug: organizationSlug },
+          select: { title: true },
+        })
+      : null,
+    staffAccessPagePath(realUser),
+  ]);
+  const messages = await getMessageSession(request.headers.get("cookie"));
+  setErrorMessage(messages, lapsedStaffSessionMessage(org?.title, null));
+  return {
+    setCookies: [sessionCookie, await commitMessageSession(messages)],
+    location: pagePath ?? "/",
+  };
+}
+
+/**
+ * Clears the cookie; only the first request across instances audits the end and logs it. A page
+ * load then goes to /admin/access (or home, for staff who can't open it) with a message saying
+ * whose access ended and why.
+ */
+async function endLapsedSession(
+  request: Request,
+  realUser: { id: string; admin: boolean },
+  sessionGrant: { grantId: string; organizationId: string }
+): Promise<{ setCookies: string[]; location: string }> {
+  const userId = realUser.id;
+  const first = await claimStaffSessionEnd(userId, sessionGrant.grantId);
+  if (first) {
+    logger.info("Support Access session ended: grant no longer allows it", {
+      userId,
+      ...sessionGrant,
+    });
+  }
+  // Loaded here: admin.server and staffAccessPages.server import this module.
+  const [{ endImpersonationSession }, { staffAccessPagePath }] = await Promise.all([
+    import("~/models/admin.server"),
+    import("./staffAccessPages.server"),
+  ]);
+  const sessionCookie = await endImpersonationSession(request, { audit: first });
+  const [end, org, pagePath] = await Promise.all([
+    staffGrantEnd(userId, sessionGrant.grantId),
+    prisma.organization.findFirst({
+      where: { id: sessionGrant.organizationId },
+      select: { title: true },
+    }),
+    staffAccessPagePath(realUser),
+  ]);
+  const messages = await getMessageSession(request.headers.get("cookie"));
+  setErrorMessage(messages, lapsedStaffSessionMessage(org?.title, end));
+  return {
+    setCookies: [sessionCookie, await commitMessageSession(messages)],
+    location: pagePath ?? "/",
+  };
+}
+
+const endedSessions = new WeakMap<object, Promise<{ setCookies: string[]; location: string }>>();
 
 /** Notes the session's user for audit logs, and the staff member behind an impersonation. */
 function sessionUserId(request: Request, userId: string, impersonatorUserId?: string): string {
@@ -344,12 +530,19 @@ export async function requireUser(request: Request) {
  * the admin's own submissions start behaving differently — or failing — the
  * moment they flip the toggle on.
  */
-export function hasAdminDisplayAccess(user: {
-  admin: boolean;
-  isImpersonating: boolean;
-  isViewingAsUser: boolean;
-}): boolean {
-  return (user.admin || user.isImpersonating) && !user.isViewingAsUser;
+export function hasAdminDisplayAccess(
+  user: {
+    admin: boolean;
+    isImpersonating: boolean;
+    isViewingAsUser: boolean;
+  },
+  /**
+   * `hasOrgAdminAccess` for the org the page is in: an admin impersonating, or a staff grant holder
+   * with `ORG_ADMIN_UI`. Impersonating alone opens nothing: a grantee may hold only `IMPERSONATE`.
+   */
+  orgAdminAccess = false
+): boolean {
+  return (user.admin || orgAdminAccess) && !user.isViewingAsUser;
 }
 
 /**

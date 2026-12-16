@@ -5,6 +5,7 @@ import { TraceChunkPresenter } from "~/presenters/v3/TraceChunkPresenter.server"
 import { chunkRequestKind } from "~/presenters/v3/sessionTraceRequestKind";
 import { requestFeature, viewerOf, withRequestFeature } from "~/services/requestFeature.server";
 import { requireUser } from "~/services/session.server";
+import { canSeeDeletedLogs, hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { v3RunParamsSchema } from "~/utils/pathBuilder";
 import { clampToEmergencySpanCap } from "~/v3/eventRepository/emergencySpanCap.server";
 import type { TraceChunkCursor } from "~/v3/eventRepository/eventRepository.types";
@@ -61,7 +62,7 @@ async function loadChunk(
   search: ChunkSearch
 ) {
   const user = await requireUser(request);
-  const { projectParam, envParam, runParam } = v3RunParamsSchema.parse(params);
+  const { organizationSlug, projectParam, envParam, runParam } = v3RunParamsSchema.parse(params);
   const {
     cursorStartTime,
     cursorSpanId,
@@ -82,18 +83,21 @@ async function loadChunk(
   });
 
   const cursor = parseCursor(cursorStartTime, cursorSpanId);
-  const showDebug = debug === "1" && (user.admin || user.isImpersonating);
+  const showDebug =
+    debug === "1" && (await hasOrgAdminAccess(request, user, { slug: organizationSlug }));
+  const showDeletedLogs = await canSeeDeletedLogs(request, user, { slug: organizationSlug });
   const presenter = new TraceChunkPresenter();
 
   if (start) {
     const traceStart = await presenter.start({
       userId: user.id,
+      organizationSlug,
       projectSlug: projectParam,
       environmentSlug: envParam,
       runFriendlyId: runParam,
       showDebug,
       isAdmin: user.admin,
-      showDeletedLogs: user.isImpersonating,
+      showDeletedLogs,
       selectedSpanId: span,
       emergencySpanCap: env.TRACE_VIEW_EMERGENCY_SPAN_CAP,
       v1RerouteEnabled: env.EVENT_REPOSITORY_V1_REROUTE_ENABLED,
@@ -116,13 +120,14 @@ async function loadChunk(
   const readAt = Date.now();
   const chunk = await presenter.call({
     userId: user.id,
+    organizationSlug,
     projectSlug: projectParam,
     environmentSlug: envParam,
     runFriendlyId: runParam,
     cursor,
     showDebug,
     isAdmin: user.admin,
-    showDeletedLogs: user.isImpersonating,
+    showDeletedLogs,
     // Tabs opened before the emergency cap was set; cap their pages too.
     limit: clampToEmergencySpanCap(limit ?? env.EVENTS_CLICKHOUSE_TRACE_CHUNK_SIZE),
     filter,

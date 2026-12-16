@@ -118,6 +118,7 @@ vi.mock("~/services/session.server", () => ({
   requireUserId: async () => authUser.id,
   requireUser: requireSessionUser,
   getUserId: async () => authUser.id,
+  getImpersonatorUserId: async () => undefined,
 }));
 
 // Control-plane env resolution (a downstream cross-DB lookup, orthogonal to the run-store read):
@@ -712,7 +713,8 @@ describe("routes-run-get — REAL loaders/actions vs a frozen owning replica", (
       };
       await expect(debugLoader(args)).rejects.toMatchObject({ status: 404 });
 
-      requireSessionUser.mockResolvedValueOnce({ ...authUser, isImpersonating: true });
+      // The debug view is for admins; impersonating alone no longer opens it.
+      requireSessionUser.mockResolvedValueOnce({ ...authUser, admin: true });
       const res = await debugLoader(args);
       expect(stale.wasHit("taskRun")).toBe(true);
       expect(res.status).toBe(200);

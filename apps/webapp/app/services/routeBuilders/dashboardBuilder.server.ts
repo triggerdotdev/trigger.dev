@@ -9,6 +9,8 @@ import { env } from "~/env.server";
 import { noteAdminRequest } from "~/services/adminAudit/adminAuditContext.server";
 import { rbac } from "~/services/rbac.server";
 import { getUserId } from "~/services/session.server";
+import { logStaffRefusal } from "~/services/staffAccess.server";
+import { orStaffAllows, staffOutageResponse } from "~/services/staffAccessRoute.server";
 import { permissionDeniedResponse } from "~/utils/permissionDenied";
 import type { AuthorizationOption, DashboardLoaderOptions, SessionUser } from "./dashboardBuilder";
 import { fromZodError } from "zod-validation-error";
@@ -123,9 +125,34 @@ export async function authenticateAndAuthorize<TParams, TSearchParams, TContext 
     // no-op for a missing org. Fail closed instead of relying on the ability
     // to happen to deny.
     const hasScope = Boolean(ctx.organizationId || ctx.projectId);
-    const denied = isSuperGate
+    let denied = isSuperGate
       ? !isAuthorized(auth.ability, options.authorization)
       : !hasScope || !isAuthorized(auth.ability, options.authorization);
+
+    if (
+      denied &&
+      "requireSuper" in options.authorization &&
+      options.authorization.orStaff &&
+      env.ADMIN_DASHBOARD_ENABLED
+    ) {
+      const staff = await orStaffAllows(
+        request,
+        auth.user,
+        rawParams,
+        options.authorization.orStaff
+      );
+      denied = !staff.allowed;
+      if (denied) {
+        logStaffRefusal({
+          userId: auth.user.id,
+          path: new URL(request.url).pathname,
+          capability: options.authorization.orStaff,
+          reason: staff.reason,
+        });
+        const outage = await staffOutageResponse(request, auth.user, staff.reason);
+        if (outage) throw outage;
+      }
+    }
 
     if (isSuperGate && request.method !== "GET" && request.method !== "HEAD") {
       noteAdminRequest(request, { captureBody: !denied });

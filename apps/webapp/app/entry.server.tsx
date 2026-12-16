@@ -17,6 +17,8 @@ import { initAlertEngineWorker } from "~/v3/alertEngineWorker.server";
 import { initQueueMetricsConsumer, initQueueMetricsEmitter } from "~/v3/queueMetrics.server";
 import { initApiRateLimitMetrics } from "~/services/apiRateLimitMetrics.server";
 import { initWebhookMetrics } from "~/services/webhookMetrics.server";
+import { initPlatformAdminsGauge } from "~/services/platformAdminsGauge.server";
+import { initStaffAccessTelemetry } from "~/services/staffAccessTelemetry.server";
 import { initBufferConsumer } from "~/v3/buffer/bufferConsumer.server";
 import { initBufferIngestShutdown } from "~/v3/buffer/bufferIngest.server";
 import { initSecretProxyKeyRefresh } from "~/services/secretProxy/instance.server";
@@ -28,6 +30,8 @@ import { assertRunOpsSplitSentinel, Prisma } from "./db.server";
 import { env } from "./env.server";
 import { eventLoopMonitor, eventLoopUtilizationMonitor } from "./eventLoopMonitor.server";
 import { logger } from "./services/logger.server";
+import { getHttpContext } from "./services/httpAsyncStorage.server";
+import { isCrossSiteActionRefusal } from "./utils/crossSiteAction";
 import { createMcpBearerAuthenticator } from "./mcp/auth/bearer.server";
 import { MCP_SCOPES, mcpResource } from "./services/oauth/metadata.server";
 import { createMcpProtectedResourceHandler } from "./mcp/protectedResource.server";
@@ -316,7 +320,7 @@ function handleBrowserRequest(
   });
 }
 
-export const handleError = wrapHandleErrorWithSentry((error, { request }) => {
+const reportError = wrapHandleErrorWithSentry((error, { request }) => {
   if (request instanceof Request) {
     logger.debug("Error in handleError", {
       error,
@@ -332,6 +336,16 @@ export const handleError = wrapHandleErrorWithSentry((error, { request }) => {
   }
 });
 
+export const handleError: typeof reportError = (error, args) => {
+  if (isCrossSiteActionRefusal(error)) {
+    const context = getHttpContext();
+    if (context) context.crossSiteActionRefused = true;
+    logger.info("Cross-site action refused", { path: context?.path });
+    return;
+  }
+  return reportError(error, args);
+};
+
 initMollifierDrainerWorker();
 initSnapshotRecoveryWorker();
 initActiveRunRepairWorker();
@@ -342,6 +356,8 @@ initQueueMetricsEmitter();
 initQueueMetricsConsumer();
 initApiRateLimitMetrics();
 initWebhookMetrics();
+initPlatformAdminsGauge();
+initStaffAccessTelemetry();
 initBufferConsumer();
 initBufferIngestShutdown();
 initSecretProxyKeyRefresh();

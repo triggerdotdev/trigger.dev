@@ -1,6 +1,6 @@
 import { forcedSupportAccess } from "~/services/accessPolicy.server";
 import { redirect } from "@remix-run/server-runtime";
-import { prisma, $replica, type PrismaClientOrTransaction } from "~/db.server";
+import { prisma, $replica, boundedIn, type PrismaClientOrTransaction } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import type { SearchParams } from "~/routes/admin._index";
 import {
@@ -21,6 +21,12 @@ import { recordAdminImpersonationStarted } from "~/services/adminAudit/adminAudi
 import { impersonationDestinationPath, supportAccessRequestPath } from "~/utils/pathBuilder";
 import { env } from "~/env.server";
 import { auditLogs } from "~/services/auditLogs/auditLogs.server";
+import { logStaffRefusal, staffAccess, type StaffAccessLevel } from "~/services/staffAccess.server";
+import {
+  isStaffAccessUnavailable,
+  STAFF_ACCESS_UNAVAILABLE_MESSAGE,
+  type StaffDirectory,
+} from "~/services/staffAccessDecision";
 import type { AuditLogChanges, AuditLogInput } from "@trigger.dev/plugins";
 
 const pageSize = 20;
@@ -41,20 +47,16 @@ function activeApprovalSelect() {
   };
 }
 
-export async function adminGetUsers(userId: string, { page, search }: SearchParams) {
+/**
+ * The admin users list. `directory` is what the viewer may see: every org, or only these ids, in
+ * which case users are limited to their members and each user's orgs to the same ids.
+ */
+export async function adminGetUsers(directory: StaffDirectory, { page, search }: SearchParams) {
   page = page || 1;
 
   search = search ? decodeURIComponent(search) : undefined;
 
-  const user = await prisma.user.findUnique({
-    where: {
-      id: userId,
-    },
-  });
-
-  if (user?.admin !== true) {
-    throw new Error("Unauthorized");
-  }
+  const scoped = directory === "all" ? undefined : { organizationId: { in: boundedIn(directory) } };
 
   const users = await prisma.user.findMany({
     select: {
@@ -65,6 +67,7 @@ export async function adminGetUsers(userId: string, { page, search }: SearchPara
       createdAt: true,
       displayName: true,
       orgMemberships: {
+        where: scoped,
         select: {
           organization: {
             select: {
@@ -79,48 +82,55 @@ export async function adminGetUsers(userId: string, { page, search }: SearchPara
         },
       },
     },
-    where: search
-      ? {
-          OR: [
-            {
-              name: {
-                contains: search,
-                mode: "insensitive",
-              },
-            },
-            {
-              email: {
-                contains: search,
-                mode: "insensitive",
-              },
-            },
-            {
-              orgMemberships: {
-                some: {
-                  organization: {
-                    title: {
-                      contains: search,
-                      mode: "insensitive",
+    where: {
+      AND: [
+        scoped ? { orgMemberships: { some: scoped } } : {},
+        search
+          ? {
+              OR: [
+                {
+                  name: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+                {
+                  email: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+                {
+                  orgMemberships: {
+                    some: {
+                      ...scoped,
+                      organization: {
+                        title: {
+                          contains: search,
+                          mode: "insensitive",
+                        },
+                      },
                     },
                   },
                 },
-              },
-            },
-            {
-              orgMemberships: {
-                some: {
-                  organization: {
-                    slug: {
-                      contains: search,
-                      mode: "insensitive",
+                {
+                  orgMemberships: {
+                    some: {
+                      ...scoped,
+                      organization: {
+                        slug: {
+                          contains: search,
+                          mode: "insensitive",
+                        },
+                      },
                     },
                   },
                 },
-              },
-            },
-          ],
-        }
-      : undefined,
+              ],
+            }
+          : {},
+      ],
+    },
     orderBy: {
       createdAt: "desc",
     },
@@ -128,7 +138,9 @@ export async function adminGetUsers(userId: string, { page, search }: SearchPara
     skip: (page - 1) * pageSize,
   });
 
-  const totalUsers = await prisma.user.count();
+  const totalUsers = scoped
+    ? await prisma.user.count({ where: { orgMemberships: { some: scoped } } })
+    : await prisma.user.count();
   const forced = await forcedSupportAccess(
     users.flatMap((u) => u.orgMemberships.map(({ organization }) => organization.id))
   );
@@ -148,20 +160,16 @@ export async function adminGetUsers(userId: string, { page, search }: SearchPara
   };
 }
 
-export async function adminGetOrganizations(userId: string, { page, search }: SearchParams) {
+/** The admin orgs list, limited to `directory`'s ids unless it is "all". */
+export async function adminGetOrganizations(
+  directory: StaffDirectory,
+  { page, search }: SearchParams
+) {
   page = page || 1;
 
   search = search ? decodeURIComponent(search) : undefined;
 
-  const user = await prisma.user.findUnique({
-    where: {
-      id: userId,
-    },
-  });
-
-  if (user?.admin !== true) {
-    throw new Error("Unauthorized");
-  }
+  const scoped = directory === "all" ? undefined : { id: { in: boundedIn(directory) } };
 
   const organizations = await prisma.organization.findMany({
     select: {
@@ -182,54 +190,59 @@ export async function adminGetOrganizations(userId: string, { page, search }: Se
         },
       },
     },
-    where: search
-      ? {
-          OR: [
-            {
-              members: {
-                some: {
-                  user: {
-                    name: {
-                      contains: search,
-                      mode: "insensitive",
+    where: {
+      AND: [
+        scoped ?? {},
+        search
+          ? {
+              OR: [
+                {
+                  members: {
+                    some: {
+                      user: {
+                        name: {
+                          contains: search,
+                          mode: "insensitive",
+                        },
+                      },
                     },
                   },
                 },
-              },
-            },
-            {
-              members: {
-                some: {
-                  user: {
-                    email: {
-                      contains: search,
-                      mode: "insensitive",
+                {
+                  members: {
+                    some: {
+                      user: {
+                        email: {
+                          contains: search,
+                          mode: "insensitive",
+                        },
+                      },
                     },
                   },
                 },
-              },
-            },
-            {
-              slug: {
-                contains: search,
-                mode: "insensitive",
-              },
-            },
-            {
-              title: {
-                contains: search,
-                mode: "insensitive",
-              },
-            },
-            {
-              id: {
-                contains: search,
-                mode: "insensitive",
-              },
-            },
-          ],
-        }
-      : undefined,
+                {
+                  slug: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+                {
+                  title: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+                {
+                  id: {
+                    contains: search,
+                    mode: "insensitive",
+                  },
+                },
+              ],
+            }
+          : {},
+      ],
+    },
     orderBy: {
       createdAt: "desc",
     },
@@ -237,7 +250,9 @@ export async function adminGetOrganizations(userId: string, { page, search }: Se
     skip: (page - 1) * pageSize,
   });
 
-  const totalOrgs = await prisma.organization.count();
+  const totalOrgs = scoped
+    ? await prisma.organization.count({ where: scoped })
+    : await prisma.organization.count();
   const forced = await forcedSupportAccess(organizations.map((o) => o.id));
 
   return {
@@ -260,6 +275,83 @@ const SESSION_REFUSED = {
   other: "Couldn't start a Support Access session.",
 } as const;
 
+const STAFF_GRANT_NEEDED = "That needs a staff access grant for this organization.";
+const ADMIN_TARGET_REFUSED = "Only an admin can open an admin's account.";
+
+/**
+ * Whether the signed-in staff member may start Support Access in this org: `User.admin`, or a live
+ * staff access grant with `IMPERSONATE` there. Only ever asks about the authenticated user, never
+ * an impersonated one. The org's Support Access mode is checked after this, as for admins.
+ */
+export async function impersonationAccess(
+  request: Request,
+  organizationSlug: string,
+  user: { id: string; admin: boolean },
+  prismaClient: PrismaClientOrTransaction = $replica
+): Promise<StaffAccessLevel> {
+  if (user.admin) return { level: "platform" };
+  const authUser = await authenticator.isAuthenticated(request);
+  if (!authUser?.userId || authUser.userId !== user.id) {
+    return { level: "none", reason: "not_signed_in" };
+  }
+  const org = await prismaClient.organization.findFirst({
+    where: { slug: organizationSlug, deletedAt: null },
+    select: { id: true },
+  });
+  if (!org) return { level: "none", reason: "org_unresolved" };
+  return staffAccess(user, org.id, "IMPERSONATE", request);
+}
+
+/** Refuses anyone who may not start Support Access in this org. */
+export async function requireImpersonationAccess(
+  request: Request,
+  organizationSlug: string,
+  user: { id: string; admin: boolean }
+): Promise<void> {
+  const access = await impersonationAccess(request, organizationSlug, user);
+  if (access.level !== "none") return;
+  logImpersonationRefusal(request, user.id, organizationSlug, access.reason);
+  if (isStaffAccessUnavailable(access)) {
+    throw await redirectWithErrorMessage("/", request, STAFF_ACCESS_UNAVAILABLE_MESSAGE);
+  }
+  // Staff who can request a grant go to the request form, filled in for this org. Loaded here:
+  // staffAccessPages.server imports this module.
+  const { staffAccessPagePath } = await import("~/services/staffAccessPages.server");
+  const [pagePath, org] = await Promise.all([
+    staffAccessPagePath(user),
+    $replica.organization.findFirst({
+      where: { slug: organizationSlug, deletedAt: null },
+      select: { title: true },
+    }),
+  ]);
+  if (!pagePath || !org) throw await redirectWithErrorMessage("/", request, STAFF_GRANT_NEEDED);
+  throw await redirectWithErrorMessage(
+    `${pagePath}?${new URLSearchParams({ request: organizationSlug })}`,
+    request,
+    `Opening ${org.title} needs a staff access grant.`
+  );
+}
+
+function logImpersonationRefusal(
+  request: Request,
+  userId: string,
+  organizationSlug: string,
+  reason: string | undefined
+) {
+  logStaffRefusal({
+    userId,
+    path: new URL(request.url).pathname,
+    capability: "IMPERSONATE",
+    organizationSlug,
+    reason,
+  });
+}
+
+function earliest(...dates: (Date | undefined)[]): Date | undefined {
+  const times = dates.filter((d): d is Date => d !== undefined).map((d) => d.getTime());
+  return times.length ? new Date(Math.min(...times)) : undefined;
+}
+
 export async function redirectWithImpersonation(
   request: Request,
   target: { userId: string; organizationSlug: string; path: string },
@@ -269,11 +361,30 @@ export async function redirectWithImpersonation(
   requireAdminDashboardEnabled();
 
   const user = currentUser ?? (await requireUser(request));
-  if (!user.admin) {
-    throw new Error("Unauthorized");
-  }
-
   const { userId, organizationSlug, path } = target;
+
+  const staff = await impersonationAccess(request, organizationSlug, user, prismaClient);
+  if (staff.level === "none") {
+    logImpersonationRefusal(request, user.id, organizationSlug, staff.reason);
+    return redirectWithErrorMessage(
+      "/",
+      request,
+      isStaffAccessUnavailable(staff) ? STAFF_ACCESS_UNAVAILABLE_MESSAGE : STAFF_GRANT_NEEDED
+    );
+  }
+  const grant = staff.level === "grant" ? staff : undefined;
+
+  // Only an admin may act as an admin: a grant holder impersonating one would get the admin's powers.
+  if (!user.admin) {
+    const target = await prismaClient.user.findFirst({
+      where: { id: userId },
+      select: { admin: true },
+    });
+    if (!target || target.admin) {
+      logImpersonationRefusal(request, user.id, organizationSlug, "target_is_admin");
+      return redirectWithErrorMessage("/", request, ADMIN_TARGET_REFUSED);
+    }
+  }
 
   const supportAccess = new SupportAccessService(prismaClient);
   const access = await supportAccess.resolveSessionAccess({ organizationSlug, userId });
@@ -327,12 +438,20 @@ export async function redirectWithImpersonation(
     organizationSlug,
     access: access.value.type,
     supportAccessRequestId: access.value.type === "scoped" ? access.value.requestId : undefined,
+    staffGrantId: grant?.grantId,
   });
 
   const session = await setImpersonationId(userId, request, {
     organizationSlugs: [organizationSlug],
-    expiresAt: access.value.type === "scoped" ? access.value.expiresAt : undefined,
+    // A grant's session ends with the grant at the latest.
+    expiresAt: earliest(
+      access.value.type === "scoped" ? access.value.expiresAt : undefined,
+      grant?.expiresAt
+    ),
     requestId: access.value.type === "scoped" ? access.value.requestId : undefined,
+    staffGrant: grant
+      ? { grantId: grant.grantId, organizationId: access.value.organizationId }
+      : undefined,
   });
 
   const setCookie = await commitImpersonationSession(session);
@@ -551,9 +670,25 @@ export async function startImpersonation(
 }
 
 export async function clearImpersonation(request: Request, path: string) {
+  return redirect(path, {
+    headers: {
+      "Set-Cookie": await endImpersonationSession(request),
+    },
+  });
+}
+
+/**
+ * Ends the request's impersonation: records the stop and the support session's end, and returns
+ * the Set-Cookie that clears it. `audit: false` only clears it, for a request that lost the race
+ * to end the same session.
+ */
+export async function endImpersonationSession(
+  request: Request,
+  { audit = true }: { audit?: boolean } = {}
+): Promise<string> {
   const authUser = await authenticator.isAuthenticated(request);
   // Raw read: stops must audit and clear even with ADMIN_DASHBOARD_ENABLED off.
-  const targetId = await getRawImpersonationId(request);
+  const targetId = audit ? await getRawImpersonationId(request) : undefined;
   const staffUserId = targetId ? authUser?.userId : undefined;
   // Read from the cookie before it's cleared, only for the end events, so not while recording is off.
   const organizationSlugs =
@@ -598,9 +733,5 @@ export async function clearImpersonation(request: Request, path: string) {
     });
   }
 
-  return redirect(path, {
-    headers: {
-      "Set-Cookie": setCookie,
-    },
-  });
+  return setCookie;
 }

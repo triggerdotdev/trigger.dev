@@ -102,6 +102,7 @@ let seq = 0;
 
 type Seed = {
   organizationId: string;
+  organizationSlug: string;
   projectId: string;
   projectSlug: string;
   environmentId: string;
@@ -143,6 +144,7 @@ async function seedTenant(prisma: PrismaClient, suffix: string): Promise<Seed> {
   });
   return {
     organizationId: organization.id,
+    organizationSlug: organization.slug,
     projectId: project.id,
     projectSlug: project.slug,
     environmentId: environment.id,
@@ -303,6 +305,7 @@ describe("run-detail presenter reads against a frozen run-store replica", () => 
       const presenter = new RunPresenter(prisma);
       const call = presenter.call({
         userId: sessionHolder.userId,
+        organizationSlug: seed.organizationSlug,
         projectSlug: seed.projectSlug,
         environmentSlug: seed.environmentSlug,
         runFriendlyId: friendlyId,
@@ -343,7 +346,14 @@ describe("run-detail presenter reads against a frozen run-store replica", () => 
 
       let thrown: unknown;
       try {
-        await loader({ request, params: { runParam: friendlyId } } as any);
+        await loader({
+          request,
+          params: {
+            organizationSlug: seed.organizationSlug,
+            projectParam: seed.projectSlug,
+            runParam: friendlyId,
+          },
+        } as any);
       } catch (e) {
         thrown = e;
       }
@@ -511,6 +521,7 @@ describe("run-detail presenter reads against a frozen run-store replica", () => 
       const presenter = new SpanPresenter(prisma, frozen.client as any);
       const result = await presenter.call({
         userId: sessionHolder.userId,
+        organizationSlug: seed.organizationSlug,
         projectSlug: seed.projectSlug,
         envSlug: seed.environmentSlug,
         spanId,

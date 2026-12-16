@@ -16,7 +16,7 @@ export type RunStatusData = {
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const userId = await requireUserId(request);
-  const { projectParam, envParam, runParam } = v3RunParamsSchema.parse(params);
+  const { organizationSlug, projectParam, envParam, runParam } = v3RunParamsSchema.parse(params);
 
   const run = await runStore.findRun(
     { friendlyId: runParam },
@@ -40,7 +40,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     where: {
       id: run.projectId,
       slug: projectParam,
-      organization: { members: { some: { userId } } },
+      organization: { slug: organizationSlug, members: { some: { userId } } },
     },
     select: { id: true },
   });

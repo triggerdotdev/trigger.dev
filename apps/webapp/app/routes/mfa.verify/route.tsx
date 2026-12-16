@@ -1,6 +1,13 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json, redirect } from "@remix-run/node";
-import { Form, useActionData, useNavigate, useNavigation, useSubmit } from "@remix-run/react";
+import {
+  Form,
+  useActionData,
+  useLoaderData,
+  useNavigate,
+  useNavigation,
+  useSubmit,
+} from "@remix-run/react";
 import { ShieldCheckIcon } from "lucide-react";
 import { REGEXP_ONLY_DIGITS } from "input-otp";
 import React, { useState } from "react";
@@ -17,7 +24,8 @@ import { prisma } from "~/db.server";
 import { checkMfaRateLimit, MfaRateLimitError } from "~/services/mfa/mfaRateLimiterGlobal.server";
 import { MFA_VERIFIED_AT_SESSION_KEY } from "~/services/mfa/mfaPolicy.server";
 import { MultiFactorAuthenticationService } from "~/services/mfa/multiFactorAuthentication.server";
-import { requireUserId } from "~/services/session.server";
+import { getSupportAccessOrgSlugs } from "~/services/impersonation.server";
+import { getImpersonatorUserId, requireUserId } from "~/services/session.server";
 import { commitSession, getUserSession } from "~/services/sessionStorage.server";
 import { sanitizeRedirectPath } from "~/utils";
 import { accountSecurityPath } from "~/utils/pathBuilder";
@@ -30,7 +38,9 @@ function redirectToFrom(request: Request) {
 }
 
 async function requireMfaUser(request: Request) {
-  const userId = await requireUserId(request);
+  const sessionUserId = await requireUserId(request);
+  // While impersonating, the code is the signed-in staff member's own, never the member's.
+  const userId = (await getImpersonatorUserId(request)) ?? sessionUserId;
   const user = await prisma.user.findFirst({
     where: { id: userId },
     select: { mfaEnabledAt: true },
@@ -41,7 +51,21 @@ async function requireMfaUser(request: Request) {
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireMfaUser(request);
-  return json({ redirectTo: redirectToFrom(request) });
+  const redirectTo = redirectToFrom(request);
+  return json({ redirectTo, organizationTitle: await impersonatedOrgTitle(request, redirectTo) });
+}
+
+/** In a Support Access session it isn't the staff member's own org asking, so name it. */
+async function impersonatedOrgTitle(request: Request, redirectTo: string) {
+  if (!(await getImpersonatorUserId(request))) return null;
+  const slug = /^\/orgs\/([^/?#]+)/.exec(redirectTo)?.[1];
+  // The return path is the caller's to set: name only an org the session may open.
+  if (!slug || !(await getSupportAccessOrgSlugs(request))?.includes(slug)) return null;
+  const org = await prisma.organization.findFirst({
+    where: { slug },
+    select: { title: true },
+  });
+  return org?.title ?? null;
 }
 
 const ActionSchema = z.object({ mfaCode: z.string().regex(/^\d{6}$/) });
@@ -81,6 +105,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function MfaVerifyPage() {
+  const { organizationTitle } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
   const navigate = useNavigate();
@@ -118,7 +143,7 @@ export default function MfaVerifyPage() {
           <FormTitle
             LeadingIcon={<ShieldCheckIcon className="size-7 text-indigo-500" />}
             title="Confirm it's you"
-            description="Your organization asks for a code from your authenticator app before you continue."
+            description={`${organizationTitle ?? "Your organization"} asks for a code from your authenticator app before you continue.`}
           />
           <Form method="post" replace>
             <Fieldset className="flex w-full flex-col items-center gap-y-2">

@@ -340,10 +340,12 @@ export const loader = dashboardLoader(
       return typedjson({
         vaultEnabled,
         canEnableVault: vaultAvailable && ability.can("manage", { type: "project" }),
-        // Platform admins only, usually impersonating, and only while Vault is on. Hidden while
-        // "viewing as user". Can't disable with values in it.
+        // Platform admins (usually impersonating) and ORG_ADMIN_UI grant holders, only while Vault
+        // is on. Hidden while "viewing as user". Can't disable with values in it.
         vaultDisable:
-          vaultEnabled && !isViewingAsUser && (await canDisableProjectVault(request, user))
+          vaultEnabled &&
+          !isViewingAsUser &&
+          (await canDisableProjectVault(request, user, context.organizationId))
             ? { blocked: await projectHasVaultValues(prisma, projectId) }
             : null,
         environmentVariables: masked,

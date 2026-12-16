@@ -89,13 +89,19 @@ describe("view as user flag", () => {
 });
 
 describe("hasAdminDisplayAccess", () => {
-  it("shows admin UI to admins and to impersonating sessions", () => {
+  it("shows admin UI to admins, and to sessions hasOrgAdminAccess opened", () => {
     expect(
       hasAdminDisplayAccess({ admin: true, isImpersonating: false, isViewingAsUser: false })
     ).toBe(true);
     expect(
-      hasAdminDisplayAccess({ admin: false, isImpersonating: true, isViewingAsUser: false })
+      hasAdminDisplayAccess({ admin: false, isImpersonating: true, isViewingAsUser: false }, true)
     ).toBe(true);
+  });
+
+  it("doesn't open it for impersonating alone: a grantee may hold only IMPERSONATE", () => {
+    expect(
+      hasAdminDisplayAccess({ admin: false, isImpersonating: true, isViewingAsUser: false })
+    ).toBe(false);
   });
 
   it("hides admin UI to everyone else", () => {
@@ -109,7 +115,7 @@ describe("hasAdminDisplayAccess", () => {
       hasAdminDisplayAccess({ admin: true, isImpersonating: true, isViewingAsUser: true })
     ).toBe(false);
     expect(
-      hasAdminDisplayAccess({ admin: false, isImpersonating: true, isViewingAsUser: true })
+      hasAdminDisplayAccess({ admin: false, isImpersonating: true, isViewingAsUser: true }, true)
     ).toBe(false);
   });
 });

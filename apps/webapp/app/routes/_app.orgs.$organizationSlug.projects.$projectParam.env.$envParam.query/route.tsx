@@ -9,6 +9,7 @@ import { QueryPresenter } from "~/presenters/v3/QueryPresenter.server";
 import { executeQuery, getDefaultPeriod } from "~/services/queryService.server";
 import { logger } from "~/services/logger.server";
 import { hasAdminDisplayAccess, requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { EnvironmentParamSchema, queryPath, v3ProjectAlertsPath } from "~/utils/pathBuilder";
 import { canUseAlertsList, canUseAlertsListForSlug } from "~/v3/canUseAlertsList.server";
 import { tryAnalyzeDashboardQuery } from "~/v3/services/alerts/queryAlerts/queryAlertPrefill.server";
@@ -56,8 +57,11 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     organizationId: project.organizationId,
   });
 
-  // Admins and impersonating users can use EXPLAIN
-  const isAdmin = hasAdminDisplayAccess(user);
+  // Admins, impersonating users and ORG_ADMIN_UI grant holders can use EXPLAIN
+  const isAdmin = hasAdminDisplayAccess(
+    user,
+    await hasOrgAdminAccess(request, user, project.organizationId)
+  );
 
   return typedjson({
     defaultQuery,
@@ -149,10 +153,11 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
   }
 
   const { query, scope, explain: explainParam, period, from, to } = parsed.data;
-  // Only allow explain for admins/impersonating users. Raw impersonation, not
+  // Only allow explain for admins, impersonating users and ORG_ADMIN_UI grant holders. Not
   // `hasAdminDisplayAccess`: this decides what the request may run, and "view as user" only changes
   // what is shown — the loader is what hides the EXPLAIN control.
-  const explain = explainParam === "true" && (user.admin || user.isImpersonating);
+  const explain =
+    explainParam === "true" && (await hasOrgAdminAccess(request, user, project.organizationId));
   const alertAnalysis = (await canUseAlertsListForSlug(user.id, organizationSlug))
     ? { query, analysis: tryAnalyzeDashboardQuery(query) }
     : null;

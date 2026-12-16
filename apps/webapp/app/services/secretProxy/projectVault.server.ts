@@ -1,20 +1,23 @@
 import { boundedIn, type PrismaClientOrTransaction } from "@trigger.dev/database";
 import { $transaction, prisma } from "~/db.server";
 import { env } from "~/env.server";
-import { getImpersonationState } from "~/services/impersonation.server";
 
 /**
- * Whether this request may turn Agent Vault off: a platform admin, or one impersonating a
- * customer, which is how support reaches a customer's project. During impersonation the session
- * user is the customer, so this reads the impersonation state rather than the role.
+ * Whether this request may turn Agent Vault off: a platform admin, one impersonating a customer
+ * (how support reaches a customer's project), or a staff grant holding `ORG_ADMIN_UI` in the org.
+ * `act` when the request disables it, so a grant that allowed it lands on the admin audit event.
  */
 export async function canDisableProjectVault(
   request: Request,
-  user: { id: string; admin: boolean }
+  user: { id: string; admin: boolean; email: string; isImpersonating: boolean },
+  organizationId: string | undefined,
+  use: "show" | "act" = "show"
 ) {
   if (!env.ADMIN_DASHBOARD_ENABLED) return false;
-  if (user.admin) return true;
-  return (await getImpersonationState(request, user.id)).isImpersonating;
+  // Loaded here, not at the top: API routes import this module, and the session code behind
+  // staffAccessRoute needs dashboard-only env and packages they don't have.
+  const { hasOrgAdminAccess } = await import("~/services/staffAccessRoute.server");
+  return hasOrgAdminAccess(request, user, organizationId, use);
 }
 
 /**

@@ -17,7 +17,7 @@ const Body = z.object({
 const MAX_BATCH_SIZE = 50;
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   try {
     const body = await request.json();

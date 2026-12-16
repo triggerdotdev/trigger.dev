@@ -87,6 +87,7 @@ import { type loader as queuesLoader } from "~/routes/resources.orgs.$organizati
 import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstance.server";
 import { logger } from "~/services/logger.server";
 import { requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { testPayloadPrefill } from "~/utils/testPayloadPrefill.server";
 import { cn } from "~/utils/cn";
 import {
@@ -170,13 +171,13 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
         taskIdentifier: taskParam,
         environment: environment,
       }),
-      // Raw impersonation, not `hasAdminDisplayAccess`: this list is the test
+      // Not `hasAdminDisplayAccess`: this list is the test
       // form's region picker, so it decides which region a submitted test run
       // can be sent to. "View as user" only changes what is shown.
       new RegionsPresenter().call({
         userId: user.id,
         projectSlug: projectParam,
-        isAdmin: user.admin || user.isImpersonating,
+        isAdmin: await hasOrgAdminAccess(request, user, project.organizationId),
       }),
     ]);
 

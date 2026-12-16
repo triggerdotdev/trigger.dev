@@ -43,7 +43,7 @@ async function probeLeadership(
 }
 
 async function handleLoader({ request }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   const sources = getRunsReplicationConfiguredSources();
 

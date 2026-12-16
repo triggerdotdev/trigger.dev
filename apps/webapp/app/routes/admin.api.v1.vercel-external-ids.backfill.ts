@@ -17,7 +17,7 @@ const BodySchema = z.object({
 });
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   if (request.method.toUpperCase() !== "POST") {
     return json({ error: "Method Not Allowed" }, { status: 405 });

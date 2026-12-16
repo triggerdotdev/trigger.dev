@@ -56,6 +56,7 @@ import { resolveProjectAuthScope } from "~/services/projectAuthScope.server";
 import { findProjectBySlug } from "~/models/project.server";
 import { type Region, RegionsPresenter } from "~/presenters/v3/RegionsPresenter.server";
 import { hasAdminDisplayAccess, requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import {
   docsPath,
@@ -73,14 +74,17 @@ export const meta = pageMeta("Regions");
 
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
-  const { projectParam } = ProjectParamSchema.parse(params);
+  const { organizationSlug, projectParam } = ProjectParamSchema.parse(params);
 
   const presenter = new RegionsPresenter();
   const [error, result] = await tryCatch(
     presenter.call({
       userId: user.id,
       projectSlug: projectParam,
-      isAdmin: hasAdminDisplayAccess(user),
+      isAdmin: hasAdminDisplayAccess(
+        user,
+        await hasOrgAdminAccess(request, user, { slug: organizationSlug })
+      ),
     })
   );
 
@@ -138,10 +142,10 @@ export const action = dashboardAction(
       service.call({
         projectId: project.id,
         regionId: parsedFormData.data.regionId,
-        // Raw impersonation, not `hasAdminDisplayAccess`: this decides whether a restricted or
+        // Not `hasAdminDisplayAccess`: this decides whether a restricted or
         // hidden region may be set as the default, which is a capability. "View as user" only
         // changes what is shown.
-        isAdmin: user.admin || user.isImpersonating,
+        isAdmin: await hasOrgAdminAccess(request, user, project.organizationId, "act"),
       })
     );
 

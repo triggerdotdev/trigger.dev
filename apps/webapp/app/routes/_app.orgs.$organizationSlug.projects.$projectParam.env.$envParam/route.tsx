@@ -103,7 +103,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   });
 
   // Resolve dashboard-agent access here (single source of truth: global env,
-  // admins/impersonators, then the global/per-org feature flag, default off) so
+  // admins and staff with ORG_ADMIN_UI in the org, then the global/per-org feature flag, default off) so
   // the launcher button is hidden when it's not enabled. The org's featureFlags
   // came from the membership-checked project query above, so we pass them in to
   // avoid a second org lookup.
@@ -113,7 +113,9 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const hasDashboardAgentAccess = await canAccessDashboardAgent({
     userId: user.id,
     isAdmin: showAdminUi && user.admin,
-    isImpersonating: showAdminUi && user.isImpersonating,
+    session: user.isViewingAsUser
+      ? undefined
+      : { request, user, organization: project.organization.id },
   });
 
   const dashboardAgentActingUserId = user.isImpersonating

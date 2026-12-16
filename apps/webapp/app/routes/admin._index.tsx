@@ -22,6 +22,7 @@ import { SupportAccessRequestDialog } from "~/components/admin/SupportAccessRequ
 import { supportAccessState } from "~/components/admin/supportAccessState";
 import { adminGetUsers, redirectWithImpersonation } from "~/models/admin.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
+import { staffDirectory } from "~/services/staffAccessRoute.server";
 import { organizationPath } from "~/utils/pathBuilder";
 import { createSearchParams } from "~/utils/searchParams";
 
@@ -33,22 +34,35 @@ export const SearchParams = z.object({
 export type SearchParams = z.infer<typeof SearchParams>;
 
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true } },
+  // Staff with nothing to list yet land on their grants: /admin is where the admin links point.
+  {
+    authorization: { requireSuper: true, orStaff: "LISTS" },
+    unauthorizedRedirect: "/admin/access",
+  },
   async ({ user, request }) => {
     const searchParams = createSearchParams(request.url, SearchParams);
     if (!searchParams.success) {
       throw new Error(searchParams.error);
     }
-    const result = await adminGetUsers(user.id, searchParams.params.getAll());
+    const directory = await staffDirectory(request, user);
+    const result = await adminGetUsers(directory, searchParams.params.getAll());
 
-    return typedjson({ ...result, impersonationEnabled: env.ADMIN_DASHBOARD_ENABLED });
+    // These Support Access buttons post to admin.impersonate, which stays admin-only: grantees
+    // start a session from the orgs list's /@/orgs link instead.
+    const impersonationEnabled = env.ADMIN_DASHBOARD_ENABLED && user.admin;
+    return typedjson({ ...result, impersonationEnabled });
   }
 );
 
 const FormSchema = z.object({ id: z.string(), organizationSlug: z.string() });
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true } },
+  {
+    authorization: {
+      requireSuper: true,
+      adminOnly: "Impersonates any user; grantees start Support Access from the orgs list instead",
+    },
+  },
   async ({ request }) => {
     if (request.method.toLowerCase() !== "post") {
       return new Response("Method not allowed", { status: 405 });

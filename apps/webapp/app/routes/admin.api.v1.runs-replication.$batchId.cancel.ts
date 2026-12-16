@@ -9,7 +9,7 @@ const Params = z.object({
 });
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   const { batchId } = Params.parse(params);
 

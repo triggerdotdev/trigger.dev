@@ -1,7 +1,7 @@
 import { redirect } from "@remix-run/server-runtime";
 import { prisma } from "~/db.server";
 import { redirectWithErrorMessage } from "~/models/message.server";
-import { getImpersonationId } from "~/services/impersonation.server";
+import { getImpersonationId, getImpersonationStaffGrant } from "~/services/impersonation.server";
 import { getUserSession } from "~/services/sessionStorage.server";
 import { sanitizeRedirectPath } from "~/utils";
 import {
@@ -54,8 +54,9 @@ function returnPath(request: Request): string {
 
 /**
  * Throws a redirect to the MFA check when one of the user's orgs requires it for this action
- * and the session hasn't passed one within that org's window. Platform admins and impersonation
- * skip it. Call it in the loader and action of every route that serves the action.
+ * and the session hasn't passed one within that org's window. Platform admins, and admins
+ * impersonating, skip it. A staff member impersonating through a grant gets the check as
+ * themselves: the impersonated member's org sets the window, the staff member's own code passes it. Call it in the loader and action of every route that serves the action.
  */
 export async function requireRecentMfa(
   request: Request,
@@ -93,8 +94,18 @@ async function recentMfaState(
   request: Request,
   options: { userId: string; action: MfaStepUpAction; organizationId?: string }
 ): Promise<"fresh" | "setup" | "verify"> {
-  // Only a live impersonation of this user skips: a former admin's leftover cookie names someone else.
-  if ((await getImpersonationId(request)) === options.userId) return "fresh";
+  // Only a live impersonation of this user counts: a former admin's leftover cookie names someone else.
+  let mfaUserId = options.userId;
+  if ((await getImpersonationId(request)) === options.userId) {
+    // An admin's session skips. A grant gives no MFA exemption, so the staff member is checked.
+    if (!(await getImpersonationStaffGrant(request))) return "fresh";
+    // Loaded here: auth.server pulls in the sign-in strategies and their env checks, which every
+    // route importing this policy would otherwise load.
+    const { authenticator } = await import("~/services/auth.server");
+    const authUser = await authenticator.isAuthenticated(request);
+    if (!authUser?.userId) return "verify";
+    mfaUserId = authUser.userId;
+  }
 
   const windowMinutes = await stepUpWindowMinutes(
     options.userId,
@@ -104,7 +115,7 @@ async function recentMfaState(
   if (windowMinutes === undefined) return "fresh";
 
   const user = await prisma.user.findFirst({
-    where: { id: options.userId },
+    where: { id: mfaUserId },
     select: { mfaEnabledAt: true, admin: true },
   });
   if (user?.admin) return "fresh";

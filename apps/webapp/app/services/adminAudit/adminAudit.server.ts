@@ -17,6 +17,7 @@ import {
   runWithAdminAuditState,
   setAdminAuditController,
 } from "./adminAuditContext.server";
+import { sessionActor } from "./sessionActor";
 
 export { getAdminAuditController };
 import { loadAdminAuditPlugin } from "./adminAuditPlugin.server";
@@ -54,7 +55,9 @@ const AUTHENTICATOR_SESSION_KEY = "user";
  * and body summary. When admin audit is off this returns the handler itself, so it costs nothing.
  */
 export function withAdminAudit<Args extends { request: Request }, Result>(
-  handler: (args: Args) => Promise<Result>
+  handler: (args: Args) => Promise<Result>,
+  /** Record only a request a staff grant let in: for page loads, which admins don't record. */
+  options: { onlyGranted?: boolean } = {}
 ): (args: Args) => Promise<Result> {
   if (!env.ADMIN_AUDIT_ENABLED) return handler;
 
@@ -71,7 +74,9 @@ export function withAdminAudit<Args extends { request: Request }, Result>(
       status = thrown instanceof Response ? thrown.status : 500;
       throw thrown;
     } finally {
-      void recordRouteCall({ request: args.request, state, time, startedAt, status });
+      if (!options.onlyGranted || state.staffGrantId) {
+        void recordRouteCall({ request: args.request, state, time, startedAt, status });
+      }
     }
   };
 }
@@ -88,8 +93,9 @@ async function recordRouteCall(params: {
     const controller = await getAdminAuditController();
     if (!controller) return;
 
-    const actor = state.actor ?? (await resolveSessionActor(request));
-    const bodySummary = state.bodySummary ? await state.bodySummary : null;
+    const actor = state.actor ?? (await resolveSessionActor(request, state.staffGrantId));
+    const body = state.bodySummary ? await state.bodySummary : null;
+    const bodySummary = state.result ? { ...body, result: state.result } : body;
     const path = decodeSafely(new URL(request.url).pathname).slice(0, MAX_PATH_LENGTH);
 
     controller.record({
@@ -119,7 +125,10 @@ async function recordRouteCall(params: {
 }
 
 /** The real signed-in user, not the impersonation target. */
-async function resolveSessionActor(request: Request): Promise<AdminAuditActor> {
+async function resolveSessionActor(
+  request: Request,
+  staffGrantId: string | undefined
+): Promise<AdminAuditActor> {
   if (!request.headers.get("cookie")) return { kind: "unauthenticated" };
 
   const session = await getUserSession(request);
@@ -134,13 +143,12 @@ async function resolveSessionActor(request: Request): Promise<AdminAuditActor> {
     getImpersonationId(request),
   ]);
 
-  return {
-    kind: "user_session",
+  return sessionActor({
     userId: authUser.userId,
-    email: user?.email,
-    isAdmin: user?.admin ?? false,
+    user,
     impersonatedUserId: impersonatedUserId ?? undefined,
-  };
+    staffGrantId,
+  });
 }
 
 function decodeSafely(path: string): string {

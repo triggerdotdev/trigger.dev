@@ -48,7 +48,9 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
   const canOpenAgent = await canAccessDashboardAgent({
     userId,
     isAdmin: showAdminUi && user.admin,
-    isImpersonating: showAdminUi && user.isImpersonating,
+    session: user.isViewingAsUser
+      ? undefined
+      : { request, user, organization: project.organization.id },
   });
 
   if (!canOpenAgent) {

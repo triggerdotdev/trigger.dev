@@ -48,6 +48,7 @@ vi.mock("~/services/sessionStorage.server", async () => {
   return {
     getUserSession: (request: Request) => storage.getSession(request.headers.get("Cookie")),
     commitSession: storage.commitSession,
+    sessionStorage: storage,
   };
 });
 

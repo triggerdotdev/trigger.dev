@@ -53,7 +53,6 @@ export async function authorizeAgentEnvironmentById(params: {
   const allowed = await canAccessDashboardAgent({
     userId: params.userId,
     isAdmin,
-    isImpersonating: false,
   });
   return allowed ? toAuthenticated(environment) : null;
 }

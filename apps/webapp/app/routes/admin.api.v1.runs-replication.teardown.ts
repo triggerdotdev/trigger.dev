@@ -9,7 +9,7 @@ import {
 import { runsReplicationInstance } from "~/services/runsReplicationInstance.server";
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   try {
     const globalService = getRunsReplicationGlobal();

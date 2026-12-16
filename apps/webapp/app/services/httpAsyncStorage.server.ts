@@ -24,6 +24,8 @@ export type HttpLocalStorage = {
   closeConnection?: () => void;
   /** Set by the auth functions once the caller is authenticated. */
   auditIdentity?: RequestAuditIdentity;
+  /** Set by `handleError` when Remix refused a cross-site action: its 500 goes out as 403. */
+  crossSiteActionRefused?: boolean;
 };
 
 const httpLocalStorage = new AsyncLocalStorage<HttpLocalStorage>();

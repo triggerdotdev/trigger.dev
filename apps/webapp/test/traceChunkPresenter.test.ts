@@ -203,6 +203,7 @@ async function withPresenter(
 function access(seeded: Seeded, runFriendlyId: string, environmentSlug = "prod") {
   return {
     userId: seeded.member.id,
+    organizationSlug: seeded.organization.slug,
     projectSlug: seeded.project.slug,
     environmentSlug,
     runFriendlyId,
@@ -415,7 +416,7 @@ describe("TraceChunkPresenter session context", () => {
   );
 
   containerTestWithClickhouse(
-    "rejects a run from another environment and a user outside the org",
+    "rejects a run from another environment or org, and a user outside the org",
     async ({ prisma, clickhouseContainer }) => {
       const seeded = await seed(prisma);
       const stagingRun = await createRun(prisma, seeded, "staging", {
@@ -441,6 +442,13 @@ describe("TraceChunkPresenter session context", () => {
             await presenter.start({
               ...startArgs(seeded, stagingRun.friendlyId, "staging"),
               userId: seeded.outsider.id,
+            })
+          ).toBe(undefined);
+          // Catches: a run read under another org's URL.
+          expect(
+            await presenter.start({
+              ...startArgs(seeded, stagingRun.friendlyId, "staging"),
+              organizationSlug: "another-org",
             })
           ).toBe(undefined);
 

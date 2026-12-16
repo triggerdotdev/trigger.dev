@@ -12,7 +12,10 @@ import { pathToFileURL } from "node:url";
 import type { Server as IoServer } from "socket.io";
 import type { ShutdownManager } from "@trigger.dev/core/v3/serverOnly";
 import type { RateLimitMiddleware } from "~/services/apiRateLimit.server";
-import { type RunWithHttpContextFunction } from "~/services/httpAsyncStorage.server";
+import {
+  type HttpLocalStorage,
+  type RunWithHttpContextFunction,
+} from "~/services/httpAsyncStorage.server";
 import { createHostHeaderGuard } from "./app/utils/hostHeader";
 import { getRouterPath, pathHasPrefix, sanitizeHttpUrl } from "./app/utils/sanitizeHttpUrl";
 import { blockOtlpIngestRoutes, otlpIngestRoutesDisabled } from "./app/utils/otlpIngestRoutes";
@@ -303,17 +306,19 @@ async function startServer() {
       const abortController = new AbortController();
       res.on("close", () => abortController.abort());
 
-      runWithHttpContext(
-        {
-          requestId,
-          path: sanitizeHttpUrl(req.url),
-          host: req.hostname,
-          method: req.method,
-          abortController,
-          closeConnection: () => res.destroy(),
-        },
-        next
-      );
+      const context: HttpLocalStorage = {
+        requestId,
+        path: sanitizeHttpUrl(req.url),
+        host: req.hostname,
+        method: req.method,
+        abortController,
+        closeConnection: () => res.destroy(),
+      };
+      const status = res.status.bind(res);
+      // Remix answers a refused cross-site action 500; `handleError` marks it so it goes out as 403.
+      res.status = (code) => status(code === 500 && context.crossSiteActionRefused ? 403 : code);
+
+      runWithHttpContext(context, next);
     });
 
     if (process.env.DASHBOARD_AND_API_DISABLED !== "true") {

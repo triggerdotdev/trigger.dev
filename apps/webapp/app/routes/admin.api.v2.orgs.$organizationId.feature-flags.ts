@@ -7,6 +7,7 @@ import { env } from "~/env.server";
 import { prisma } from "~/db.server";
 import { noteAdminRequest } from "~/services/adminAudit/adminAuditContext.server";
 import { getImpersonatorUserId, requireUser } from "~/services/session.server";
+import { requireStaffAccess, staffHolds } from "~/services/staffAccessRoute.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import {
   selectMintBaselineSource,
@@ -40,13 +41,12 @@ const ParamsSchema = z.object({
   organizationId: z.string(),
 });
 
+const unauthorized = () => new Response("Unauthorized", { status: 403 });
+
 async function handleLoader({ request, params }: LoaderFunctionArgs) {
   const user = await requireUser(request);
-  if (!user.admin) {
-    throw new Response("Unauthorized", { status: 403 });
-  }
-
   const { organizationId } = ParamsSchema.parse(params);
+  await requireStaffAccess(request, user, organizationId, "BACK_OFFICE_VIEW", unauthorized);
 
   const [organization, globalFlags, workerGroups, environments] = await Promise.all([
     prisma.organization.findFirst({
@@ -104,8 +104,12 @@ async function handleLoader({ request, params }: LoaderFunctionArgs) {
   }
 
   const { isManagedCloud } = featuresForRequest(request);
+  // The dialog shows a view-only grantee no Save button; the action refuses them anyway.
+  const canEdit =
+    (await staffHolds(request, user, organizationId, "BACK_OFFICE_EDIT")).level !== "none";
 
   return json({
+    canEdit,
     org: {
       id: organization.id,
       title: organization.title,
@@ -129,13 +133,10 @@ async function handleLoader({ request, params }: LoaderFunctionArgs) {
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
   const user = await requireUser(request);
-  if (!user.admin) {
-    throw new Response("Unauthorized", { status: 403 });
-  }
+  const { organizationId } = ParamsSchema.parse(params);
+  await requireStaffAccess(request, user, organizationId, "BACK_OFFICE_EDIT", unauthorized);
 
   noteAdminRequest(request, { captureBody: true });
-
-  const { organizationId } = ParamsSchema.parse(params);
 
   let body: unknown;
   try {

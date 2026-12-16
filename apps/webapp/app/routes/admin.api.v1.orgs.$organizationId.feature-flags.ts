@@ -28,7 +28,10 @@ const ParamsSchema = z.object({
 });
 
 async function handleLoader({ request, params }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, {
+    capability: "BACK_OFFICE_VIEW",
+    organizationId: params.organizationId,
+  });
 
   const { organizationId } = ParamsSchema.parse(params);
 
@@ -57,7 +60,10 @@ async function handleLoader({ request, params }: LoaderFunctionArgs) {
 }
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  const user = await requireAdminApiRequest(request);
+  const user = await requireAdminApiRequest(request, {
+    capability: "BACK_OFFICE_EDIT",
+    organizationId: params.organizationId,
+  });
 
   const { organizationId } = ParamsSchema.parse(params);
 

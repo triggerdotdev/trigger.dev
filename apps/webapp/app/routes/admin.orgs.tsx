@@ -6,7 +6,8 @@ import { z } from "zod";
 import { env } from "~/env.server";
 import { FeatureFlagsDialog } from "~/components/admin/FeatureFlagsDialog";
 import { SupportAccessRequestDialog } from "~/components/admin/SupportAccessRequestDialog";
-import { supportAccessState } from "~/components/admin/supportAccessState";
+import { supportAccessState, type SupportAccessState } from "~/components/admin/supportAccessState";
+import { Badge } from "~/components/primitives/Badge";
 import { Button, LinkButton } from "~/components/primitives/Buttons";
 import { CopyableText } from "~/components/primitives/CopyableText";
 import { Input } from "~/components/primitives/Input";
@@ -23,6 +24,11 @@ import {
 } from "~/components/primitives/Table";
 import { adminGetOrganizations } from "~/models/admin.server";
 import { dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
+import {
+  organizationsWithAccess,
+  staffDirectory,
+  staffHolds,
+} from "~/services/staffAccessRoute.server";
 import { createSearchParams } from "~/utils/searchParams";
 
 export const SearchParams = z.object({
@@ -33,21 +39,45 @@ export const SearchParams = z.object({
 export type SearchParams = z.infer<typeof SearchParams>;
 
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "LISTS" } },
   async ({ user, request }) => {
     const searchParams = createSearchParams(request.url, SearchParams);
     if (!searchParams.success) {
       throw new Error(searchParams.error);
     }
-    const result = await adminGetOrganizations(user.id, searchParams.params.getAll());
+    const [directory, impersonable, viewable, security] = await Promise.all([
+      staffDirectory(request, user),
+      organizationsWithAccess(request, user, "IMPERSONATE"),
+      organizationsWithAccess(request, user, "BACK_OFFICE_VIEW"),
+      staffHolds(request, user, null, "PLATFORM_SECURITY"),
+    ]);
+    const result = await adminGetOrganizations(directory, searchParams.params.getAll());
 
-    return typedjson({ ...result, impersonationEnabled: env.ADMIN_DASHBOARD_ENABLED });
+    // Each control shows only where the user's grants open what it leads to (null: every org).
+    return typedjson({
+      ...result,
+      impersonationEnabled: env.ADMIN_DASHBOARD_ENABLED,
+      impersonable: impersonable === "all" ? null : impersonable,
+      viewable: viewable === "all" ? null : viewable,
+      opensAnyOrg: security.level !== "none",
+    });
   }
 );
 
 export default function AdminDashboardRoute() {
-  const { organizations, filters, page, pageCount, impersonationEnabled } =
-    useTypedLoaderData<typeof loader>();
+  const {
+    organizations,
+    filters,
+    page,
+    pageCount,
+    impersonationEnabled,
+    impersonable,
+    viewable,
+    opensAnyOrg,
+  } = useTypedLoaderData<typeof loader>();
+  const canImpersonate = (orgId: string) =>
+    impersonationEnabled && (impersonable === null || impersonable.includes(orgId));
+  const canView = (orgId: string) => viewable === null || viewable.includes(orgId);
 
   const [flagsOrgId, setFlagsOrgId] = useState<string | null>(null);
   const [flagsOpen, setFlagsOpen] = useState(false);
@@ -64,7 +94,10 @@ export default function AdminDashboardRoute() {
   const deepLinkedOrg =
     searchParams.get("supportAccessRequest") === "1"
       ? organizations.find(
-          (o) => o.slug === searchParams.get("search") && supportAccessState(o) === "request"
+          (o) =>
+            o.slug === searchParams.get("search") &&
+            supportAccessState(o) === "request" &&
+            canImpersonate(o.id)
         )
       : undefined;
   const [dismissedLocationKey, setDismissedLocationKey] = useState<string | null>(null);
@@ -108,13 +141,14 @@ export default function AdminDashboardRoute() {
               <TableHeaderCell>Members</TableHeaderCell>
               <TableHeaderCell>id</TableHeaderCell>
               <TableHeaderCell>Deleted?</TableHeaderCell>
+              <TableHeaderCell>Support Access</TableHeaderCell>
               <TableHeaderCell>Back office</TableHeaderCell>
               <TableHeaderCell>Actions</TableHeaderCell>
             </TableRow>
           </TableHeader>
           <TableBody>
             {organizations.length === 0 ? (
-              <TableBlankRow colSpan={7}>
+              <TableBlankRow colSpan={8}>
                 <Paragraph>No orgs found for search</Paragraph>
               </TableBlankRow>
             ) : (
@@ -143,16 +177,26 @@ export default function AdminDashboardRoute() {
                     </TableCell>
                     <TableCell>{org.deletedAt ? "☠️" : ""}</TableCell>
                     <TableCell>
-                      <LinkButton to={`/admin/back-office/orgs/${org.id}`} variant="tertiary/small">
-                        Open
-                      </LinkButton>
+                      <SupportAccessBadge state={supportAccessState(org)} />
+                    </TableCell>
+                    <TableCell>
+                      {(opensAnyOrg || canView(org.id)) && (
+                        <LinkButton
+                          to={`/admin/back-office/orgs/${org.id}`}
+                          variant="tertiary/small"
+                        >
+                          Open
+                        </LinkButton>
+                      )}
                     </TableCell>
                     <TableCell isSticky={true}>
                       <div className="flex items-center gap-2">
-                        <Button variant="tertiary/small" onClick={() => openFlagsDialog(org.id)}>
-                          Flags
-                        </Button>
-                        {impersonationEnabled &&
+                        {canView(org.id) && (
+                          <Button variant="tertiary/small" onClick={() => openFlagsDialog(org.id)}>
+                            Flags
+                          </Button>
+                        )}
+                        {canImpersonate(org.id) &&
                           (supportAccessState(org) === "disallowed" ? (
                             <Button variant="tertiary/small" disabled>
                               Support Access disallowed
@@ -197,5 +241,22 @@ export default function AdminDashboardRoute() {
         }}
       />
     </main>
+  );
+}
+
+// Seen before planning around Support Access: "Requires request" holds even under break glass.
+const SUPPORT_ACCESS_LABEL: Record<SupportAccessState, { text: string; className?: string }> = {
+  allow: { text: "Allowed" },
+  approved: { text: "Approved by the org", className: "text-success" },
+  request: { text: "Requires request", className: "text-warning" },
+  disallowed: { text: "Disallowed", className: "text-error" },
+};
+
+function SupportAccessBadge({ state }: { state: SupportAccessState }) {
+  const label = SUPPORT_ACCESS_LABEL[state];
+  return (
+    <Badge variant="small" className={label.className}>
+      {label.text}
+    </Badge>
   );
 }

@@ -6,6 +6,7 @@ import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.
 import { requireAdminDashboardEnabled } from "~/models/admin.server";
 import { redirectWithErrorMessage } from "~/models/message.server";
 import { requireUser } from "~/services/session.server";
+import { realStaffUser } from "~/services/staffAccessRoute.server";
 import { impersonate, rootPath, v3RunPath, v3RunSpanPath } from "~/utils/pathBuilder";
 import { findBufferedRunRedirectInfo } from "~/v3/mollifier/syntheticRedirectInfo.server";
 import { undefinedOnUnroutableId } from "~/v3/runOpsMigration/unroutableRead.server";
@@ -21,7 +22,9 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
 
   const { runParam } = ParamsSchema.parse(params);
 
-  const isAdmin = user.admin || user.isImpersonating;
+  // The staff member behind the session, so a grant holder impersonating one org can't look up runs
+  // in any other.
+  const isAdmin = (await realStaffUser(request, user))?.admin === true;
 
   if (!isAdmin) {
     return redirectWithErrorMessage(

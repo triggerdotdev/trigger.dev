@@ -40,6 +40,12 @@ vi.mock("~/services/session.server", () => ({
   hasAdminDisplayAccess: () => false,
 }));
 
+// The session user here is a member, never an admin or a grant holder.
+vi.mock("~/services/staffAccessRoute.server", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  hasOrgAdminAccess: async () => false,
+}));
+
 vi.mock("~/db.server", () => ({
   prisma: {
     organizationIntegration: { findFirst: async () => ({ id: "int_1" }) },

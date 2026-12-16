@@ -29,7 +29,7 @@ const RequestBodySchema = z.discriminatedUnion("action", [
 ]);
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   if (request.method !== "POST") {
     return json({ error: "method not allowed" }, { status: 405 });

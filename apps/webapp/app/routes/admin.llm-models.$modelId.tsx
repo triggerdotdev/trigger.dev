@@ -14,7 +14,7 @@ const ParamsSchema = z.object({
 });
 
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true }, params: ParamsSchema },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" }, params: ParamsSchema },
   async ({ params }) => {
     const model = await prisma.llmModel.findUnique({
       where: { friendlyId: params.modelId },
@@ -52,7 +52,7 @@ const SaveSchema = z.object({
 });
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true }, params: ParamsSchema },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" }, params: ParamsSchema },
   async ({ params, request }) => {
     const friendlyId = params.modelId;
     const existing = await prisma.llmModel.findUnique({ where: { friendlyId } });

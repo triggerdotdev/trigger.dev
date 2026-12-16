@@ -1,11 +1,8 @@
-import { withAdminAudit } from "~/services/adminAudit/adminAudit.server";
 import { useId, useState } from "react";
 import { useFetcher } from "@remix-run/react";
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/server-runtime";
 import { redirect } from "@remix-run/server-runtime";
 import { typedjson, useTypedLoaderData } from "remix-typedjson";
 import { z } from "zod";
-import { noteAdminRequest } from "~/services/adminAudit/adminAuditContext.server";
 import { Button } from "~/components/primitives/Buttons";
 import {
   Dialog,
@@ -28,7 +25,7 @@ import {
 } from "~/components/primitives/Table";
 import { prisma } from "~/db.server";
 import { env } from "~/env.server";
-import { requireUser } from "~/services/session.server";
+import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
 import { ClickhouseConnectionSchema } from "~/services/clickhouse/clickhouseSecretSchemas.server";
 import { organizationDataStoresRegistry } from "~/services/dataStores/organizationDataStoresRegistryInstance.server";
 import { tryCatch } from "@trigger.dev/core/utils";
@@ -37,16 +34,18 @@ import { tryCatch } from "@trigger.dev/core/utils";
 // Loader
 // ---------------------------------------------------------------------------
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const user = await requireUser(request);
-  if (!user.admin || !env.ADMIN_DASHBOARD_ENABLED) throw redirect("/");
+export const loader = dashboardLoader(
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_OPS" } },
+  async () => {
+    if (!env.ADMIN_DASHBOARD_ENABLED) throw redirect("/");
 
-  const dataStores = await prisma.organizationDataStore.findMany({
-    orderBy: { createdAt: "desc" },
-  });
+    const dataStores = await prisma.organizationDataStore.findMany({
+      orderBy: { createdAt: "desc" },
+    });
 
-  return typedjson({ dataStores });
-};
+    return typedjson({ dataStores });
+  }
+);
 
 // ---------------------------------------------------------------------------
 // Action
@@ -86,11 +85,8 @@ const DeleteSchema = z.object({
 
 const FormSchema = z.discriminatedUnion("_action", [AddSchema, UpdateSchema, DeleteSchema]);
 
-async function handleAction({ request }: ActionFunctionArgs) {
-  const user = await requireUser(request);
-  if (!user.admin || !env.ADMIN_DASHBOARD_ENABLED) throw redirect("/");
-
-  noteAdminRequest(request, { captureBody: true });
+async function handleAction(request: Request) {
+  if (!env.ADMIN_DASHBOARD_ENABLED) throw redirect("/");
 
   const formData = await request.formData();
 
@@ -616,4 +612,8 @@ function AddDataStoreDialog({
   );
 }
 
-export const action = withAdminAudit(handleAction);
+// The builder records the admin audit event, body included.
+export const action = dashboardAction(
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_OPS" } },
+  ({ request }) => handleAction(request)
+);

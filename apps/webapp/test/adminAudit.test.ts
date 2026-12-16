@@ -50,7 +50,7 @@ function collectingController(): AdminAuditController & { events: AdminAuditEven
 
 /** An admin API route as the routes write it: PAT admin auth first, then the work. */
 const adminApiAction = withAdminAudit(async ({ request }: { request: Request }) => {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
   if (request.body) await request.text();
   return json({ ok: true });
 });
@@ -152,7 +152,7 @@ describe("admin audit host wiring", () => {
     const admin = await seedUser(prisma, true);
     const pat = await createPersonalAccessToken({ name: "audit-test", userId: admin.id });
     const crashing = withAdminAudit(async ({ request }: { request: Request }) => {
-      await requireAdminApiRequest(request);
+      await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
       throw new Error("boom");
     });
 

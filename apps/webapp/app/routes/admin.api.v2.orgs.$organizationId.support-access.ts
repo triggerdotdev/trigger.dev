@@ -7,6 +7,7 @@ import { env } from "~/env.server";
 import { requireAdminDashboardEnabled } from "~/models/admin.server";
 import { noteAdminRequest } from "~/services/adminAudit/adminAuditContext.server";
 import { requireUser } from "~/services/session.server";
+import { realStaffUser, requireStaffAccess } from "~/services/staffAccessRoute.server";
 import { SupportAccessService } from "~/services/supportAccess.server";
 import { organizationSupportAccessPath } from "~/utils/pathBuilder";
 import { pendingRequestCutoff } from "~/utils/supportAccess";
@@ -22,19 +23,27 @@ export type SupportAccessDialogActionData =
   | { success: true; link: string }
   | { success: false; error: string };
 
-async function requireAdmin(request: Request) {
+// Asking an org for Support Access is part of starting a session there: IMPERSONATE in that org.
+async function requireImpersonator(request: Request, params: unknown) {
   requireAdminDashboardEnabled();
   const user = await requireUser(request);
-  if (!user.admin) {
-    throw new Response("Unauthorized", { status: 403 });
-  }
+  const { organizationId } = ParamsSchema.parse(params);
+  await requireStaffAccess(
+    request,
+    user,
+    organizationId,
+    "IMPERSONATE",
+    () => new Response("Unauthorized", { status: 403 })
+  );
   noteAdminRequest(request, { captureBody: true });
-  return user;
+  // The request is the staff member's, also when they ask from inside a Support Access session.
+  const staff = await realStaffUser(request, user);
+  if (!staff) throw new Response("Unauthorized", { status: 403 });
+  return { user: staff, organizationId };
 }
 
 async function handleLoader({ request, params }: LoaderFunctionArgs) {
-  await requireAdmin(request);
-  const { organizationId } = ParamsSchema.parse(params);
+  const { organizationId } = await requireImpersonator(request, params);
 
   const pending = await $replica.supportAccessRequest.findMany({
     where: { organizationId, status: "PENDING", createdAt: { gt: pendingRequestCutoff() } },
@@ -67,8 +76,7 @@ const ERROR_MESSAGES = {
 } as const;
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  const user = await requireAdmin(request);
-  const { organizationId } = ParamsSchema.parse(params);
+  const { user, organizationId } = await requireImpersonator(request, params);
   const form = FormSchema.safeParse(Object.fromEntries(await request.formData()));
   if (!form.success) {
     return json<SupportAccessDialogActionData>(

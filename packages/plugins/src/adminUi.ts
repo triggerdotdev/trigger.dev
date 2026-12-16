@@ -39,6 +39,8 @@ export type AdminAction = {
    * dialog anyway.
    */
   confirm?: boolean;
+  /** Open the action's dialog when the page loads, as when a link asks for it. */
+  open?: boolean;
 };
 
 /** Where a link goes. The host builds the URL, so a plugin can only link inside the back office. */
@@ -54,6 +56,8 @@ export type AdminValue =
   | {
       text: string;
       link?: AdminLink;
+      /** An outside https URL, such as an incident page, opened in a new tab. Other schemes are ignored. */
+      url?: string;
       tone?: AdminTone;
       /** Show as code (keys, ids, JSON). */
       code?: boolean;
@@ -61,6 +65,13 @@ export type AdminValue =
       badge?: boolean;
       /** More text on hover. */
       tooltip?: string;
+      /** A second, dimmed line under the text, such as a person's email under their name. */
+      secondary?: string;
+      /**
+       * A point in time the host formats in the viewer's time zone, with the exact time on hover.
+       * "relative" shows "3 hours ago"; "datetime" the date and time. `text` is the fallback.
+       */
+      date?: { at: string; style: "relative" | "datetime" };
     };
 
 export type AdminTable = {
@@ -79,6 +90,8 @@ export type AdminTable = {
   }[];
   /** Shown when there are no rows. */
   emptyText: string;
+  /** Page controls under the table. The page number is the page URL's `page` query value. */
+  pagination?: { page: number; totalPages: number };
 };
 
 /** A section of a back-office page, or one a plugin adds to an organization's page. */
@@ -105,6 +118,8 @@ export type AdminPage = {
   /** Pages above this one, outermost first. */
   breadcrumbs?: { label: string; link: AdminLink }[];
   actions?: AdminAction[];
+  /** A banner above the panels, for a state that affects the whole page, with its actions. */
+  notice?: { tone: "info" | "warning"; text: string; actions?: AdminAction[] };
   panels: AdminPanel[];
 };
 
@@ -133,8 +148,18 @@ export type AdminPageActionInput = {
   organizationId?: string;
 };
 
+/** What an action changed, for the host's admin audit record. Ids and names only, no secrets. */
+export type AdminPageActionAudit = Record<string, string | string[] | null>;
+
 export type AdminPageActionResult =
-  | { ok: true; message?: string; data?: Record<string, unknown>; redirectTo?: AdminLink }
+  | {
+      ok: true;
+      message?: string;
+      data?: Record<string, unknown>;
+      redirectTo?: AdminLink;
+      /** Recorded with the request in the admin audit, as `body_summary.result`. */
+      audit?: AdminPageActionAudit;
+    }
   | { ok: false; errors: Record<string, string[] | undefined> };
 
 /** A plugin that adds pages to the back office, and panels to the organization page. */

@@ -6,7 +6,7 @@ import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 import { generateFriendlyId } from "~/v3/friendlyIdentifiers";
 
 async function handleLoader({ request }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_CONFIG" });
 
   const url = new URL(request.url);
   const page = parseInt(url.searchParams.get("page") ?? "1");
@@ -66,7 +66,7 @@ const CreateModelSchema = z.object({
 });
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_CONFIG" });
 
   if (request.method !== "POST") {
     return json({ error: "Method not allowed" }, { status: 405 });

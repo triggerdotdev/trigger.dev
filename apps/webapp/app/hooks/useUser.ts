@@ -1,6 +1,7 @@
 import { type UIMatch } from "@remix-run/react";
 import type { UserWithDashboardPreferences } from "~/models/user.server";
 import { type loader } from "~/root";
+import { type loader as orgLoader } from "~/routes/_app.orgs.$organizationSlug/route";
 import { useChanged } from "./useChanged";
 import { useTypedMatchesData } from "./useTypedMatchData";
 import { useIsImpersonating } from "./useOrganizations";
@@ -53,7 +54,16 @@ export function useHasAdminAccess(matches?: UIMatch[]): boolean {
     matches,
   });
 
+  // Inside an org, a staff grant holding ORG_ADMIN_UI there sees the same views.
+  const orgMatch = useTypedMatchesData<typeof orgLoader>({
+    id: "routes/_app.orgs.$organizationSlug",
+    matches,
+  });
+
   if (routeMatch?.adminDashboardEnabled === false) return false;
 
-  return (Boolean(user?.admin) || isImpersonating) && !isViewingAsUser;
+  // Inside an org the server decided (`hasOrgAdminAccess`): an impersonating grantee without
+  // ORG_ADMIN_UI gets the member's view. Outside one, impersonating still shows admin UI (display only).
+  const orgAdminAccess = orgMatch ? orgMatch.hasOrgAdminAccess === true : isImpersonating;
+  return (Boolean(user?.admin) || orgAdminAccess) && !isViewingAsUser;
 }

@@ -80,6 +80,8 @@ type Props = {
   overrides: WebhookLimitsConfig;
   errors: FieldErrors;
   savedJustNow: boolean;
+  /** False for a staff grant that can view the org but not edit it: no Edit button. */
+  canEdit: boolean;
   isSubmitting: boolean;
 };
 
@@ -88,6 +90,7 @@ export function WebhookLimitsSection({
   overrides,
   errors,
   savedJustNow,
+  canEdit,
   isSubmitting,
 }: Props) {
   const hasFieldErrors = !!errors && Object.keys(errors).length > 0;
@@ -110,7 +113,7 @@ export function WebhookLimitsSection({
     <section className="flex flex-col gap-3 rounded-md border border-grid-bright bg-background-bright p-4">
       <div className="flex items-center justify-between">
         <Header2>Webhook limits</Header2>
-        {!isEditing && (
+        {canEdit && !isEditing && (
           <Button
             variant="tertiary/small"
             onClick={() => setIsEditing(true)}

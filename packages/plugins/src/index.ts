@@ -270,6 +270,7 @@ export type {
 export type {
   AdminLink,
   AdminPage,
+  AdminPageActionAudit,
   AdminPageActionInput,
   AdminPageActionResult,
   AdminPageListing,
@@ -322,3 +323,26 @@ export type {
   FeatureFlagRulesPluginConfig,
   FeatureFlagValueCheck,
 } from "./featureFlagRules.js";
+
+export {
+  heldGrant,
+  isPlatformCapability,
+  NO_STAFF_CAPABILITIES,
+  STAFF_ACCESS_PAGE,
+  STAFF_CAPABILITIES,
+} from "./staffAccess.js";
+export type {
+  OrgCapability,
+  PlatformCapability,
+  StaffAccessCheck,
+  StaffAccessController,
+  StaffAccessDecision,
+  StaffAccessPlugin,
+  StaffAccessPluginConfig,
+  StaffCapabilities,
+  StaffCapability,
+  StaffGrantEnd,
+  StaffGrantHeld,
+  StaffTokenBinding,
+  StaffTokenCheck,
+} from "./staffAccess.js";

@@ -5,6 +5,17 @@ import { redirectWithImpersonation } from "~/models/admin.server";
 import { createCookieSessionStorage } from "@remix-run/node";
 import { env } from "~/env.server";
 import { getImpersonationId, getImpersonationState } from "~/services/impersonation.server";
+import type * as DbServer from "~/db.server";
+
+// The org lookups behind ID-keyed routes read the test's database.
+const holder = vi.hoisted(() => ({
+  prisma: undefined as unknown as Record<string | symbol, unknown>,
+}));
+vi.mock("~/db.server", async (importOriginal) => {
+  const actual = await importOriginal<typeof DbServer>();
+  const prisma = new Proxy({}, { get: (_target, prop) => holder.prisma[prop] });
+  return { ...actual, prisma, $replica: prisma };
+});
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -15,6 +26,7 @@ function suffix() {
 }
 
 async function seed(prisma: PrismaClient, mode: "ALLOW" | "REQUIRES_REQUEST") {
+  holder.prisma = prisma as unknown as Record<string | symbol, unknown>;
   const admin = await prisma.user.create({
     data: {
       email: `admin-${suffix()}@test.local`,
@@ -77,6 +89,38 @@ function asCustomer(cookie: string, path: string, referer?: string, method = "GE
   );
 }
 
+async function projectIn(prisma: PrismaClient, organizationId: string) {
+  const s = suffix();
+  const project = await prisma.project.create({
+    data: { slug: `p-${s}`, name: `p-${s}`, externalRef: `proj_${s}`, organizationId },
+  });
+  const environment = await prisma.runtimeEnvironment.create({
+    data: {
+      slug: "prod",
+      type: "PRODUCTION",
+      organizationId,
+      projectId: project.id,
+      apiKey: `tr_prod_${s}`,
+      pkApiKey: `pk_prod_${s}`,
+      shortcode: `sc-${s}`,
+    },
+  });
+  return {
+    organizationId,
+    projectId: project.id,
+    environmentId: environment.id,
+    projectSlug: project.slug,
+  };
+}
+
+function postJson(cookie: string, path: string, body: string) {
+  return new Request(`http://localhost:3030${path}`, {
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "application/json" },
+    body,
+  });
+}
+
 describe("Support Access session gate", () => {
   containerTest("an Allow org starts a session as before", async ({ prisma }) => {
     const { admin, member, org } = await seed(prisma, "ALLOW");
@@ -126,8 +170,9 @@ describe("Support Access session gate", () => {
 
       expect(response.headers.get("location")).toBe(`/orgs/${org.slug}`);
       const age = maxAge(response)!;
-      expect(age).toBeLessThanOrEqual(expiresInS);
-      expect(age).toBeGreaterThan(expiresInS - 60);
+      // The cookie outlives the session by a short grace, so the server can end it and say so.
+      expect(age).toBeLessThanOrEqual(expiresInS + 5 * 60);
+      expect(age).toBeGreaterThan(expiresInS + 5 * 60 - 60);
       expect(await impersonatingWith(response, member.id, org.slug)).toBe(true);
     }
   );
@@ -192,23 +237,140 @@ describe("Support Access session gate", () => {
     expect(await asCustomer(cookie, `/orgs/${otherAllowOrg.slug}`)).toBeUndefined();
   });
 
+  // Catches: an ID-keyed route admitted without resolving its org.
   containerTest(
-    "ID-keyed and account routes only run as the customer from inside the session's org",
+    "ID-keyed routes run as the customer only for ids in the session's org",
     async ({ prisma }) => {
       const { admin, member, org } = await seed(prisma, "ALLOW");
+      const other = await prisma.organization.create({
+        data: {
+          title: "Other",
+          slug: `other-${suffix()}`,
+          members: { create: [{ userId: member.id }] },
+        },
+      });
+      const mine = await projectIn(prisma, org.id);
+      const theirs = await projectIn(prisma, other.id);
       const cookie = await sessionCookie(await start(prisma, admin, member.id, org.slug));
       const fromOrg = `http://localhost:3030/orgs/${org.slug}/projects/p/env/dev/runs`;
 
-      expect(await asCustomer(cookie, "/resources/taskruns/run_1/cancel", fromOrg)).toBe(member.id);
-      expect(await asCustomer(cookie, "/resources/taskruns/run_1/cancel")).toBeUndefined();
-      expect(await asCustomer(cookie, "/projects/v3/proj_1/metrics")).toBeUndefined();
-      expect(await asCustomer(cookie, "/account/tokens", fromOrg)).toBe(member.id);
-      expect(await asCustomer(cookie, "/account/tokens", fromOrg, "POST")).toBeUndefined();
+      const tags = (envId: string) => `/resources/environments/${envId}/runs/tags`;
+      expect(await asCustomer(cookie, tags(mine.environmentId))).toBe(member.id);
+      expect(await asCustomer(cookie, tags(theirs.environmentId), fromOrg)).toBeUndefined();
       expect(
-        await asCustomer(cookie, "/resources/account/mfa/setup", fromOrg, "POST")
+        await asCustomer(cookie, "/resources/taskruns/run_missing/cancel", fromOrg)
       ).toBeUndefined();
+      expect(await asCustomer(cookie, `/resources/${mine.projectId}/deployments/d1/logs`)).toBe(
+        member.id
+      );
+      expect(
+        await asCustomer(cookie, `/resources/${theirs.projectId}/deployments/d1/logs`)
+      ).toBeUndefined();
+      expect(await asCustomer(cookie, `/resources/${org.slug}/subscription/portal`)).toBe(
+        member.id
+      );
+      expect(
+        await asCustomer(cookie, `/resources/${other.slug}/subscription/portal`, fromOrg)
+      ).toBeUndefined();
+      expect(await asCustomer(cookie, "/resources/feedback", fromOrg, "POST")).toBeUndefined();
     }
   );
+
+  containerTest(
+    "body routes run as the customer only when every id they act on is in the session's org",
+    async ({ prisma }) => {
+      const { admin, member, org } = await seed(prisma, "ALLOW");
+      const other = await prisma.organization.create({
+        data: {
+          title: "Other",
+          slug: `other-${suffix()}`,
+          members: { create: [{ userId: member.id }] },
+        },
+      });
+      const mine = await projectIn(prisma, org.id);
+      const theirs = await projectIn(prisma, other.id);
+      const cookie = await sessionCookie(await start(prisma, admin, member.id, org.slug));
+      const metric = (body: unknown) =>
+        getImpersonationId(postJson(cookie, "/resources/metric", JSON.stringify(body)));
+
+      const request = postJson(cookie, "/resources/metric", JSON.stringify(mine));
+      expect(await getImpersonationId(request)).toBe(member.id);
+      // The route still reads the body after the check.
+      expect(await request.json()).toEqual(mine);
+
+      expect(await metric(theirs)).toBeUndefined();
+      // Names the session's org but acts on another org's project.
+      expect(await metric({ ...mine, projectId: theirs.projectId })).toBeUndefined();
+      expect(await metric({ ...mine, environmentId: theirs.environmentId })).toBeUndefined();
+      expect(await metric({ ...mine, projectId: 42 })).toBeUndefined();
+      expect(await metric({})).toBeUndefined();
+      expect(
+        await getImpersonationId(postJson(cookie, "/resources/metric", "{not json"))
+      ).toBeUndefined();
+
+      const form = new FormData();
+      form.set("environmentId", theirs.environmentId);
+      const archive = (body: FormData) =>
+        getImpersonationId(
+          new Request("http://localhost:3030/resources/branches/archive", {
+            method: "POST",
+            headers: { Cookie: cookie },
+            body,
+          })
+        );
+      expect(await archive(form)).toBeUndefined();
+      form.set("environmentId", mine.environmentId);
+      expect(await archive(form)).toBe(member.id);
+    }
+  );
+
+  // Catches: a project from another org named under the session's org slug.
+  containerTest(
+    "org paths run as the customer only for a project in that org",
+    async ({ prisma }) => {
+      const { admin, member, org } = await seed(prisma, "ALLOW");
+      const other = await prisma.organization.create({
+        data: {
+          title: "Other",
+          slug: `other-${suffix()}`,
+          members: { create: [{ userId: member.id }] },
+        },
+      });
+      const mine = await projectIn(prisma, org.id);
+      const theirs = await projectIn(prisma, other.id);
+      const cookie = await sessionCookie(await start(prisma, admin, member.id, org.slug));
+      const complete = (projectSlug: string) =>
+        `/resources/orgs/${org.slug}/projects/${projectSlug}/env/prod/waitpoints/waitpoint_1/complete`;
+
+      expect(await asCustomer(cookie, complete(mine.projectSlug), undefined, "POST")).toBe(
+        member.id
+      );
+      expect(
+        await asCustomer(cookie, complete(theirs.projectSlug), undefined, "POST")
+      ).toBeUndefined();
+      expect(
+        await asCustomer(cookie, `/orgs/${org.slug}/projects/${theirs.projectSlug}/env/prod`)
+      ).toBeUndefined();
+      expect(
+        await asCustomer(cookie, `/orgs/${org.slug}/projects/missing/env/prod`)
+      ).toBeUndefined();
+      expect(await asCustomer(cookie, `/orgs/${org.slug}/projects/${mine.projectSlug}`)).toBe(
+        member.id
+      );
+    }
+  );
+
+  containerTest("account routes can be viewed, not changed", async ({ prisma }) => {
+    const { admin, member, org } = await seed(prisma, "ALLOW");
+    const cookie = await sessionCookie(await start(prisma, admin, member.id, org.slug));
+
+    expect(await asCustomer(cookie, "/projects/v3/proj_1/metrics")).toBeUndefined();
+    expect(await asCustomer(cookie, "/account/tokens")).toBe(member.id);
+    expect(await asCustomer(cookie, "/account/tokens", undefined, "POST")).toBeUndefined();
+    expect(
+      await asCustomer(cookie, "/resources/account/mfa/setup", undefined, "POST")
+    ).toBeUndefined();
+  });
 
   containerTest("a cookie from before org lists is no longer honoured", async ({ prisma }) => {
     const { member, org } = await seed(prisma, "ALLOW");

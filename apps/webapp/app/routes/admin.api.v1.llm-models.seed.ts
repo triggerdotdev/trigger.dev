@@ -6,7 +6,7 @@ import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 import { llmPricingRegistry } from "~/v3/llmPricingRegistry.server";
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_CONFIG" });
 
   const url = new URL(request.url);
   const action = url.searchParams.get("action") ?? "seed";

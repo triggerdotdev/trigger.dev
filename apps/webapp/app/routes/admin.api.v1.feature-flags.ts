@@ -14,7 +14,7 @@ import { validatePartialFeatureFlags } from "~/v3/featureFlags";
 import { StoreFlagChangeRefusedError } from "~/v3/runOpsMigration/mintFlipGrace";
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  const user = await requireAdminApiRequest(request);
+  const user = await requireAdminApiRequest(request, { capability: "PLATFORM_CONFIG" });
   const writer = { userId: user.id };
 
   try {

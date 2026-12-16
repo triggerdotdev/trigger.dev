@@ -8,13 +8,19 @@ import { logger } from "~/services/logger.server";
 import {
   isSupportAccessExpired,
   resolveImpersonationState,
-  supportAccessDecision,
+  supportAccessPolicy,
   type ImpersonationState,
   type SupportAccessDecision,
+  type SupportAccessDenial,
   type SupportAccessRequestInfo,
 } from "~/utils/impersonationState";
+import { requestMemo } from "~/services/staffAccess.server";
+import { decideSupportAccessOrgs } from "~/services/supportAccessOrgs.server";
 
 const IMPERSONATION_MAX_AGE_SECONDS = 60 * 60 * 24;
+// A timed session's cookie outlives its end by this much, so the next request reaches the server,
+// which ends the session and records it, instead of the browser dropping the cookie silently.
+const ENDED_SESSION_GRACE_SECONDS = 5 * 60;
 
 const impersonationSessionStorage = createCookieSessionStorage({
   cookie: {
@@ -34,12 +40,18 @@ const IMPERSONATED_USER_ID_KEY = "impersonatedUserId";
 const SUPPORT_ACCESS_ORG_SLUGS_KEY = "supportAccessOrgSlugs";
 const SUPPORT_ACCESS_EXPIRES_AT_KEY = "supportAccessExpiresAt";
 const SUPPORT_ACCESS_REQUEST_ID_KEY = "supportAccessRequestId";
+// Set when a staff access grant, not `User.admin`, let the session start. Never trusted for access:
+// `getUserId` asks the plugin again on every request. Used for the re-check's org and the audit.
+const STAFF_GRANT_ID_KEY = "staffGrantId";
+const STAFF_GRANT_ORG_ID_KEY = "staffGrantOrganizationId";
 
 export type SupportAccessScope = {
   organizationSlugs: string[];
   expiresAt?: Date;
   /** The approved request the session runs under, so its end can say why, as its start does. */
   requestId?: string;
+  /** The staff access grant the session started under, when the staff member isn't an admin. */
+  staffGrant?: { grantId: string; organizationId: string };
 };
 
 /**
@@ -57,19 +69,26 @@ function supportAccessRequestInfo(session: Session, request: Request): SupportAc
   return {
     orgSlugs: session.get(SUPPORT_ACCESS_ORG_SLUGS_KEY),
     url: new URL(request.url),
-    referer: request.headers.get("referer"),
     method: request.method.toUpperCase(),
   };
+}
+
+// Once per request: a route that names its org by id costs a lookup, and every reader shares it.
+function supportAccessDecision(session: Session, request: Request): Promise<SupportAccessDecision> {
+  return requestMemo(request, "supportAccessDecision", async () => {
+    const policy = supportAccessPolicy(supportAccessRequestInfo(session, request));
+    return policy.type === "resolve" ? decideSupportAccessOrgs(request, policy) : policy;
+  });
 }
 
 /** Why an impersonated request is outside its Support Access session, or undefined if it isn't. */
 export async function getSupportAccessDenial(
   request: Request
-): Promise<Extract<SupportAccessDecision, { type: "deny" }> | undefined> {
+): Promise<SupportAccessDenial | undefined> {
   if (!env.ADMIN_DASHBOARD_ENABLED) return undefined;
   const session = await getImpersonationSession(request);
   if (!session.get(IMPERSONATED_USER_ID_KEY)) return undefined;
-  const decision = supportAccessDecision(supportAccessRequestInfo(session, request));
+  const decision = await supportAccessDecision(session, request);
   return decision.type === "deny" ? decision : undefined;
 }
 
@@ -87,6 +106,18 @@ export async function getSupportAccessOrgSlugs(request: Request): Promise<string
   return slugs.filter((slug): slug is string => typeof slug === "string");
 }
 
+/** The grant a non-admin's session started under, read from the cookie. Never proof of access. */
+export async function getImpersonationStaffGrant(
+  request: Request
+): Promise<{ grantId: string; organizationId: string } | undefined> {
+  if (!env.ADMIN_DASHBOARD_ENABLED) return undefined;
+  const session = await getImpersonationSession(request);
+  const grantId: unknown = session.get(STAFF_GRANT_ID_KEY);
+  const organizationId: unknown = session.get(STAFF_GRANT_ORG_ID_KEY);
+  if (typeof grantId !== "string" || typeof organizationId !== "string") return undefined;
+  return { grantId, organizationId };
+}
+
 export function commitImpersonationSession(session: Session) {
   const expiresAt = session.get(SUPPORT_ACCESS_EXPIRES_AT_KEY);
   if (typeof expiresAt !== "number") {
@@ -95,7 +126,9 @@ export function commitImpersonationSession(session: Session) {
 
   const secondsLeft = Math.floor((expiresAt - Date.now()) / 1000);
   return impersonationSessionStorage.commitSession(session, {
-    maxAge: Math.max(0, Math.min(IMPERSONATION_MAX_AGE_SECONDS, secondsLeft)),
+    maxAge:
+      Math.max(0, Math.min(IMPERSONATION_MAX_AGE_SECONDS, secondsLeft)) +
+      ENDED_SESSION_GRACE_SECONDS,
   });
 }
 
@@ -116,11 +149,22 @@ export async function getImpersonationId(request: Request) {
   if (isSupportAccessExpired(session.get(SUPPORT_ACCESS_EXPIRES_AT_KEY), Date.now())) {
     return undefined;
   }
-  if (supportAccessDecision(supportAccessRequestInfo(session, request)).type === "deny") {
-    return undefined;
-  }
+  const impersonatedUserId = session.get(IMPERSONATED_USER_ID_KEY) as string | undefined;
+  if (!impersonatedUserId) return undefined;
+  if ((await supportAccessDecision(session, request)).type === "deny") return undefined;
 
-  return session.get(IMPERSONATED_USER_ID_KEY) as string | undefined;
+  return impersonatedUserId;
+}
+
+/** A timed session past its recorded end, whose cookie is still here in its short grace. */
+export async function isSupportAccessSessionOver(request: Request): Promise<boolean> {
+  const session = await getImpersonationSession(request);
+  const expiresAt: unknown = session.get(SUPPORT_ACCESS_EXPIRES_AT_KEY);
+  return (
+    !!session.get(IMPERSONATED_USER_ID_KEY) &&
+    expiresAt !== undefined &&
+    isSupportAccessExpired(expiresAt, Date.now())
+  );
 }
 
 // Ignores ADMIN_DASHBOARD_ENABLED — only for terminating or auditing a session
@@ -146,6 +190,13 @@ export async function setImpersonationId(
   } else {
     session.unset(SUPPORT_ACCESS_REQUEST_ID_KEY);
   }
+  if (supportAccess.staffGrant) {
+    session.set(STAFF_GRANT_ID_KEY, supportAccess.staffGrant.grantId);
+    session.set(STAFF_GRANT_ORG_ID_KEY, supportAccess.staffGrant.organizationId);
+  } else {
+    session.unset(STAFF_GRANT_ID_KEY);
+    session.unset(STAFF_GRANT_ORG_ID_KEY);
+  }
   session.unset(SUPPORT_ACCESS_EXPIRES_AT_KEY);
   if (supportAccess.expiresAt) {
     const cap = Date.now() + IMPERSONATION_MAX_AGE_SECONDS * 1000;
@@ -165,6 +216,8 @@ export async function clearImpersonationId(request: Request) {
   session.unset(SUPPORT_ACCESS_ORG_SLUGS_KEY);
   session.unset(SUPPORT_ACCESS_EXPIRES_AT_KEY);
   session.unset(SUPPORT_ACCESS_REQUEST_ID_KEY);
+  session.unset(STAFF_GRANT_ID_KEY);
+  session.unset(STAFF_GRANT_ORG_ID_KEY);
 
   return session;
 }
@@ -191,13 +244,14 @@ export async function getImpersonationState(
   }
 
   const session = await getImpersonationSession(request);
+  const impersonatedUserId: unknown = session.get(IMPERSONATED_USER_ID_KEY);
 
   return resolveImpersonationState({
-    impersonatedUserId: session.get(IMPERSONATED_USER_ID_KEY),
+    impersonatedUserId,
     viewingAsUser: session.get(VIEWING_AS_USER_KEY),
     resolvedUserId,
     supportAccessExpiresAt: session.get(SUPPORT_ACCESS_EXPIRES_AT_KEY),
-    supportAccessRequest: supportAccessRequestInfo(session, request),
+    supportAccess: impersonatedUserId ? await supportAccessDecision(session, request) : undefined,
   });
 }
 

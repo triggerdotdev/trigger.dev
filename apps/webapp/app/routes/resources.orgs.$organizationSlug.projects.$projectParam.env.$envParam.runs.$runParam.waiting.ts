@@ -62,7 +62,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     where: {
       id: run.projectId,
       slug: projectParam,
-      organization: { members: { some: { userId } } },
+      organization: { slug: organizationSlug, members: { some: { userId } } },
     },
     select: { id: true, organizationId: true },
   });

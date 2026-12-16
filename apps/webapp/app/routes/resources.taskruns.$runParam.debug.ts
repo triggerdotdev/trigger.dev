@@ -3,6 +3,7 @@ import { typedjson } from "remix-typedjson";
 import { z } from "zod";
 import { prisma } from "~/db.server";
 import { requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess, mayHaveOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { engine } from "~/v3/runEngine.server";
 import { runStore } from "~/v3/runStore.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
@@ -14,7 +15,7 @@ const ParamSchema = z.object({
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const user = await requireUser(request);
-  if (!user.admin && !user.isImpersonating) {
+  if (!(await mayHaveOrgAdminAccess(user))) {
     throw new Response("Not Found", { status: 404 });
   }
 
@@ -52,10 +53,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   // original scoped where.
   const authorizedProject = await prisma.project.findFirst({
     where: { id: run.projectId, organization: { members: { some: { userId: user.id } } } },
-    select: { id: true },
+    select: { id: true, organizationId: true },
   });
 
-  if (!authorizedProject) {
+  if (
+    !authorizedProject ||
+    !(await hasOrgAdminAccess(request, user, authorizedProject.organizationId))
+  ) {
     throw new Response("Not Found", { status: 404 });
   }
 

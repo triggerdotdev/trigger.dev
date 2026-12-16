@@ -106,6 +106,8 @@ describe("billing service admin API auth", () => {
   /** Catches: the billing secret working as an admin credential on the other admin routes. */
   postgresTest("other admin routes refuse the secret", async ({ prisma }) => {
     db.client = prisma;
-    expect(await statusOf(requireAdminApiRequest(bearer(SECRET)))).toBe(401);
+    expect(
+      await statusOf(requireAdminApiRequest(bearer(SECRET), { capability: "PLATFORM_OPS" }))
+    ).toBe(401);
   });
 });

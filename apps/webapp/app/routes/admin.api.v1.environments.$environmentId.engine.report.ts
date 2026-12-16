@@ -23,7 +23,7 @@ const SearchParamsSchema = z.object({
 });
 
 async function handleLoader({ request, params }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   const parsedParams = ParamsSchema.parse(params);
 

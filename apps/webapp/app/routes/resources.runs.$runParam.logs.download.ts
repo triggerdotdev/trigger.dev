@@ -4,6 +4,7 @@ import { runStore } from "~/v3/runStore.server";
 import { controlPlaneResolver } from "~/v3/runOpsMigration/controlPlaneResolver.server";
 import { getRequestAbortSignal } from "~/services/httpAsyncStorage.server";
 import { requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { v3RunParamsSchema } from "~/utils/pathBuilder";
 import { getTraceExportFormat } from "~/v3/eventRepository/traceExport.server";
 import { streamGzipText, streamRunTraceExport } from "~/v3/eventRepository/runTraceExport.server";
@@ -16,10 +17,11 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
 
   const url = new URL(request.url);
   // ?format=log|jsonl|markdown (default log). ?showDebug=true includes internal
-  // engine debug events; these stay admin-only (matching the admin-gated Debug
-  // toggle in the trace view) and are off by default.
+  // engine debug events; these follow the trace view's Debug toggle (admins,
+  // impersonation, ORG_ADMIN_UI grants, checked below once the org is known)
+  // and are off by default.
   const format = getTraceExportFormat(url.searchParams.get("format"));
-  const showDebug = url.searchParams.get("showDebug") === "true" && user.admin;
+  const wantsDebug = url.searchParams.get("showDebug") === "true";
   const filename = `${parsedParams.runParam}.${format.extension}`;
 
   // Run-ops read keyed by friendlyId only (routes to the owning DB by residency). Org
@@ -96,7 +98,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
   // trace is. The chosen format renders each event as it streams through.
   return streamGzipText(
     await streamRunTraceExport(run, environment, format, {
-      includeDebugLogs: showDebug,
+      includeDebugLogs: wantsDebug && (await hasOrgAdminAccess(request, user, run.organizationId)),
       signal: getRequestAbortSignal(),
     }),
     filename

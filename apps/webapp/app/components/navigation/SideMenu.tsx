@@ -1039,6 +1039,9 @@ export function SideMenu({
           </div>
         </div>
         <div>
+          {user.isImpersonating && !isViewingAsUser && (
+            <SupportAccessPanel isCollapsed={isCollapsed} email={user.email} />
+          )}
           <NotificationPanel
             isCollapsed={isCollapsed}
             hasIncident={incidentStatus.hasIncident}
@@ -2160,6 +2163,49 @@ function FreePlanBanner({
       <div ref={contentRef}>
         <FreePlanUsage to={to} percentage={percentage} />
       </div>
+    </div>
+  );
+}
+
+/**
+ * Who a Support Access session acts as, with the way out, so staff who are members of the org
+ * themselves can tell the session from their own view.
+ */
+function SupportAccessPanel({ isCollapsed, email }: { isCollapsed: boolean; email: string }) {
+  const submit = useSubmit();
+  const exit = () => submit(null, { action: "/resources/impersonation", method: "delete" });
+  if (isCollapsed) {
+    return (
+      <div className="flex justify-center border-t border-grid-bright p-1">
+        <SimpleTooltip
+          button={
+            <button
+              type="button"
+              onClick={exit}
+              aria-label={`Exit Support Access as ${email}`}
+              className="flex size-8 items-center justify-center rounded-sm hover:bg-charcoal-750 focus-visible:focus-custom"
+            >
+              <UserCrossIcon className={cn("size-5", IMPERSONATION_ACCENT.text)} />
+            </button>
+          }
+          content={`Support Access as ${email}. Click to exit.`}
+          side="right"
+          asChild
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1.5 border-t border-grid-bright px-2.5 py-2">
+      <div className="flex min-w-0 flex-col">
+        <span className={cn("text-xs font-medium", IMPERSONATION_ACCENT.text)}>Support Access</span>
+        <span className="truncate text-xs text-text-dimmed" title={email}>
+          Acting as {email}
+        </span>
+      </div>
+      <Button variant="secondary/small" fullWidth onClick={exit} LeadingIcon={UserCrossIcon}>
+        Exit Support Access
+      </Button>
     </div>
   );
 }

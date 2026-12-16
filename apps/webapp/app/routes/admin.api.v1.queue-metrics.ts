@@ -9,7 +9,7 @@ import {
 } from "~/v3/queueMetrics.server";
 
 async function handleLoader({ request }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
   const [controls, streams] = await Promise.all([
     readQueueMetricsControls(),
     probeQueueMetricsStreams(),
@@ -23,7 +23,7 @@ const BodySchema = z.object({
 });
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   if (request.method !== "POST") {
     return json({ error: "Method not allowed" }, { status: 405 });

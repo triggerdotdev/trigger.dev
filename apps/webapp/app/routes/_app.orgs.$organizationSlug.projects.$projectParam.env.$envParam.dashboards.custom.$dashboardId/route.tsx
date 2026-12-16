@@ -52,6 +52,7 @@ import { ServiceValidationError } from "~/v3/services/common.server";
 import { MetricDashboardService } from "~/v3/services/metricDashboard.server";
 import { tryCatch } from "@trigger.dev/core/utils";
 import { hasAdminDisplayAccess, requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import {
   EnvironmentParamSchema,
   queryPath,
@@ -107,8 +108,11 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     getTaskIdentifiers(environment.id),
   ]);
 
-  // Admins and impersonating users can use EXPLAIN
-  const isAdmin = hasAdminDisplayAccess(user);
+  // Admins, impersonating users and ORG_ADMIN_UI grant holders can use EXPLAIN
+  const isAdmin = hasAdminDisplayAccess(
+    user,
+    await hasOrgAdminAccess(request, user, project.organizationId)
+  );
 
   // Compute widget count from dashboard layout
   const widgetCount = Object.keys(dashboard.layout.widgets).length;

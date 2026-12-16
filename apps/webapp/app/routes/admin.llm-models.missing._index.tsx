@@ -28,7 +28,7 @@ const _SearchParams = z.object({
 });
 
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" } },
   async ({ request }) => {
     const url = new URL(request.url);
     const lookbackHours = parseInt(url.searchParams.get("lookbackHours") ?? "24", 10);

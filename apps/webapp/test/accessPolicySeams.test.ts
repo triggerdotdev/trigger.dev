@@ -325,9 +325,6 @@ describe("support access", () => {
     const member = await prisma.user.create({
       data: { email: `member-${s}@example.test`, authenticationMethod: "MAGIC_LINK" },
     });
-    const admin = await prisma.user.create({
-      data: { email: `staff-${s}@example.test`, authenticationMethod: "MAGIC_LINK", admin: true },
-    });
     const organization = await prisma.organization.create({
       data: {
         title: `forced-${s}`,
@@ -351,7 +348,8 @@ describe("support access", () => {
     });
     expect(controller.forcedSupportAccess).toHaveBeenCalledWith([organization.id]);
 
-    const { organizations } = await adminGetOrganizations(admin.id, { search: `forced-${s}` });
+    // An admin's list: the whole directory.
+    const { organizations } = await adminGetOrganizations("all", { search: `forced-${s}` });
     const listed = organizations.find((o) => o.id === organization.id)!;
     expect(listed.supportAccessForced).toBe(true);
     expect(supportAccessState(listed)).toBe("allow");

@@ -39,6 +39,8 @@ import {
 } from "./workerQueueEnvironmentOverrides";
 
 type LoaderData = {
+  /** False for a staff grant that may view this org but not edit it. */
+  canEdit: boolean;
   org: { id: string; title: string; slug: string };
   orgFlags: Record<string, unknown>;
   invalidOrgFlags?: Record<string, unknown>;
@@ -176,9 +178,10 @@ export function FeatureFlagsDialog({
         <DialogHeader>Feature flags - {orgTitle}</DialogHeader>
         <DialogDescription>
           Org-level overrides. Unset flags inherit from global defaults.
+          {data?.canEdit === false && " Read only: your access can view these but not change them."}
         </DialogDescription>
 
-        {data && (
+        {data && data.canEdit !== false && (
           <div className={data.isManagedCloud ? "cursor-not-allowed" : undefined}>
             <CheckboxWithLabel
               variant="simple/small"
@@ -195,9 +198,16 @@ export function FeatureFlagsDialog({
           </div>
         )}
 
-        <div className="max-h-[60vh] overflow-y-auto">
-          {isLoading ? (
-            <div className="py-8 text-center text-sm text-text-dimmed">Loading flags...</div>
+        {/* Read-only for holders who may view but not edit: a disabled fieldset disables every control. */}
+        <fieldset
+          disabled={data?.canEdit === false}
+          className="max-h-[60vh] min-w-0 overflow-y-auto"
+        >
+          {isLoading || !data ? (
+            // The list fills the 60vh cap, so the loader takes that height too and the dialog doesn't grow.
+            <div className="flex h-[60vh] items-center justify-center text-sm text-text-dimmed">
+              Loading flags...
+            </div>
           ) : data ? (
             <div className="flex flex-col gap-1.5">
               {sortedFlagKeys.map((key) => {
@@ -449,7 +459,7 @@ export function FeatureFlagsDialog({
               })}
             </div>
           ) : null}
-        </div>
+        </fieldset>
 
         {data && (
           <details className="mt-2">
@@ -470,15 +480,17 @@ export function FeatureFlagsDialog({
 
         <DialogFooter>
           <Button variant="tertiary/small" onClick={() => onOpenChange(false)}>
-            Cancel
+            {loadFetcher.data?.canEdit === false ? "Close" : "Cancel"}
           </Button>
-          <Button
-            variant="primary/small"
-            onClick={handleSave}
-            disabled={!isDirty || isSaving || hasIncompleteOverrides}
-          >
-            {isSaving ? "Saving..." : "Save changes"}
-          </Button>
+          {loadFetcher.data?.canEdit !== false && (
+            <Button
+              variant="primary/small"
+              onClick={handleSave}
+              disabled={!isDirty || isSaving || hasIncompleteOverrides}
+            >
+              {isSaving ? "Saving..." : "Save changes"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

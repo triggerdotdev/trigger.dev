@@ -5,7 +5,7 @@ import { prisma } from "~/db.server";
 import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 
 async function handleLoader({ request, params }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_CONFIG" });
 
   const model = await prisma.llmModel.findUnique({
     where: { id: params.modelId },
@@ -57,7 +57,7 @@ const UpdateModelSchema = z.object({
 });
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_CONFIG" });
 
   const modelId = params.modelId!;
 

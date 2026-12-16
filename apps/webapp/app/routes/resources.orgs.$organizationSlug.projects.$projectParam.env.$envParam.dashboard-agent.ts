@@ -161,7 +161,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
     !(await canAccessDashboardAgent({
       userId,
       isAdmin: user.admin,
-      isImpersonating: user.isImpersonating,
+      session: { request, user, organization: { slug: organizationSlug } },
     }))
   ) {
     return json({ error: "Not found" }, { status: 404 });
@@ -298,7 +298,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
     !(await canAccessDashboardAgent({
       userId,
       isAdmin: user.admin,
-      isImpersonating: user.isImpersonating,
+      session: { request, user, organization: { slug: organizationSlug } },
     }))
   ) {
     return json({ error: "Not found" }, { status: 404 });

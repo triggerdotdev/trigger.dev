@@ -53,7 +53,7 @@ type SaveFlagsBody = {
 };
 
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" } },
   async ({ request }) => {
     const [globalFlags, workerGroups] = await Promise.all([
       getGlobalFlags(),
@@ -86,7 +86,7 @@ export const loader = dashboardLoader(
 );
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" } },
   async ({ request, user }) => {
     let body: unknown;
     try {

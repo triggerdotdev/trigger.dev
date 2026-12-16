@@ -28,7 +28,7 @@ const RequestBodySchema = z.object({
 });
 
 async function handleLoader({ request }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   const workerGroups = await prisma.workerInstanceGroup.findMany({
     orderBy: { createdAt: "asc" },
@@ -38,7 +38,7 @@ async function handleLoader({ request }: LoaderFunctionArgs) {
 }
 
 async function handleAction({ request }: ActionFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   try {
     const rawBody = await request.json();

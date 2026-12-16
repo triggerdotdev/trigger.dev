@@ -110,6 +110,7 @@ import { organizationContext } from "~/services/organizationContext.server";
 import { logger } from "~/services/logger.server";
 import { rbac } from "~/services/rbac.server";
 import { hasAdminDisplayAccess, requireUser } from "~/services/session.server";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { canUseAlertsList } from "~/v3/canUseAlertsList.server";
 import { runComputeVersion, type RunComputeVersion } from "~/v3/runComputeVersion";
 import { cn } from "~/utils/cn";
@@ -144,12 +145,13 @@ import { orgFlags } from "~/v3/featureFlags.server";
 export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const user = await requireUser(request);
   const userId = user.id;
-  const showAdminFields = hasAdminDisplayAccess(user);
   const { projectParam, organizationSlug, envParam, runParam, spanParam } =
     v3SpanParamsSchema.parse(params);
 
   const project = await findProjectWithOrgFlagsBySlug(organizationSlug, projectParam, userId);
   if (!project) throw new Response("Project not found", { status: 404 });
+  const orgAdminAccess = await hasOrgAdminAccess(request, user, project.organizationId);
+  const showAdminFields = hasAdminDisplayAccess(user, orgAdminAccess);
   organizationContext.enrich({
     organizationId: project.organizationId,
     featureFlags: orgFlags(project.organization),
@@ -175,7 +177,7 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
       runFriendlyId: runParam,
       userId,
       linkedRunId,
-      showDebug: user.admin || user.isImpersonating,
+      showDebug: orgAdminAccess,
     });
 
     if (!result) {

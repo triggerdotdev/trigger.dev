@@ -848,8 +848,12 @@ describe("Support Access audit events", () => {
         return new Date(toggledAt.getTime() + Number(maxAge) * 1000);
       };
 
-      // Catches: a recorded expiry the cookie no longer keeps after the toggle.
-      expect((await cookieExpiry(scoped)).toISOString()).toBe(approval.expiresAt.toISOString());
+      // Catches: a recorded expiry the cookie no longer keeps after the toggle. The cookie lasts
+      // a five-minute grace past it, so the server sees the session end and records it.
+      const grace = 5 * 60 * 1000;
+      expect((await cookieExpiry(scoped)).toISOString()).toBe(
+        new Date(approval.expiresAt.getTime() + grace).toISOString()
+      );
       // Without an approved request the toggle restarts the 24 hours, so no end was recorded.
       expect((await cookieExpiry(allowed)).toISOString()).toBe(
         new Date(toggledAt.getTime() + 24 * 60 * 60 * 1000).toISOString()

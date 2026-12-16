@@ -80,6 +80,7 @@ import { RegionsPresenter } from "~/presenters/v3/RegionsPresenter.server";
 import { RUNS_BULK_INSPECTOR_UI_SEARCH_PARAMS } from "~/routes/_app.orgs.$organizationSlug.projects.$projectParam.env.$envParam.runs._index/shouldRevalidateRunsList";
 import { logger } from "~/services/logger.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
+import { hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { checkPermissions } from "~/services/routeBuilders/permissions.server";
 import { sanitizeRedirectPath } from "~/utils";
 import { cn } from "~/utils/cn";
@@ -107,11 +108,11 @@ export const loader = dashboardLoader(
       throw new Response("Not Found", { status: 404 });
     }
 
-    // Raw impersonation, not `hasAdminDisplayAccess`: this list is the bulk
+    // Not `hasAdminDisplayAccess`: this list is the bulk
     // action's "override region" picker, so it decides which region a submitted
     // bulk replay can re-route runs to. "View as user" only changes what is
     // shown.
-    const isAdmin = user.admin || user.isImpersonating;
+    const isAdmin = await hasOrgAdminAccess(request, user, project.organizationId);
 
     const replayEnvironmentId =
       new URL(request.url).searchParams.get("replayEnvironment") ?? environment.id;

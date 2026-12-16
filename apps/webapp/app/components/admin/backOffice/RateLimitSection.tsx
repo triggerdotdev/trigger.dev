@@ -35,6 +35,8 @@ type FieldErrors = Record<string, string[] | undefined> | null;
 // Props shared by every per-domain wrapper (Api / Batch / future ones).
 export type RateLimitWrapperProps = {
   effective: EffectiveRateLimit;
+  /** False for a staff grant that can view the org but not edit it: no Edit button. */
+  canEdit: boolean;
   errors: FieldErrors;
   savedJustNow: boolean;
   isSubmitting: boolean;
@@ -51,6 +53,7 @@ export function RateLimitSection({
   effective,
   errors,
   savedJustNow,
+  canEdit,
   isSubmitting,
 }: Props) {
   const hasFieldErrors = !!errors && Object.keys(errors).length > 0;
@@ -99,7 +102,7 @@ export function RateLimitSection({
     <section className="flex flex-col gap-3 rounded-md border border-grid-bright bg-background-bright p-4">
       <div className="flex items-center justify-between">
         <Header2>{title}</Header2>
-        {!isEditing && (
+        {canEdit && !isEditing && (
           <Button
             variant="tertiary/small"
             onClick={() => setIsEditing(true)}

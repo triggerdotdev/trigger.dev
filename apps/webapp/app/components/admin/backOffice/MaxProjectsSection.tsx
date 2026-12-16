@@ -17,6 +17,8 @@ type Props = {
   maximumProjectCount: number;
   errors: FieldErrors;
   savedJustNow: boolean;
+  /** False for a staff grant that can view the org but not edit it: no Edit button. */
+  canEdit: boolean;
   isSubmitting: boolean;
 };
 
@@ -24,6 +26,7 @@ export function MaxProjectsSection({
   maximumProjectCount,
   errors,
   savedJustNow,
+  canEdit,
   isSubmitting,
 }: Props) {
   const hasFieldErrors = !!errors && Object.keys(errors).length > 0;
@@ -47,7 +50,7 @@ export function MaxProjectsSection({
     <section className="flex flex-col gap-3 rounded-md border border-grid-bright bg-background-bright p-4">
       <div className="flex items-center justify-between">
         <Header2>Maximum projects</Header2>
-        {!isEditing && (
+        {canEdit && !isEditing && (
           <Button
             variant="tertiary/small"
             onClick={() => setIsEditing(true)}

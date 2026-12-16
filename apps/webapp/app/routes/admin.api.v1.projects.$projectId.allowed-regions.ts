@@ -1,5 +1,6 @@
 import { type ActionFunctionArgs, type LoaderFunctionArgs, json } from "@remix-run/server-runtime";
 import { z } from "zod";
+import { $replica } from "~/db.server";
 import { withAdminApi } from "~/services/adminApi.server";
 import { logger } from "~/services/logger.server";
 import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
@@ -30,8 +31,21 @@ const RequestBodySchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+/** The org a grant must cover to change this project: read only when a grant is asked. */
+async function projectOrganizationId(projectId: string | undefined): Promise<string | undefined> {
+  if (!projectId) return undefined;
+  const project = await $replica.project.findFirst({
+    where: { id: projectId },
+    select: { organizationId: true },
+  });
+  return project?.organizationId;
+}
+
 async function handleLoader({ request, params }: LoaderFunctionArgs) {
-  await requireAdminApiRequest(request);
+  await requireAdminApiRequest(request, {
+    capability: "BACK_OFFICE_VIEW",
+    organizationId: () => projectOrganizationId(params.projectId),
+  });
 
   const { projectId } = ParamsSchema.parse(params);
 
@@ -47,7 +61,10 @@ async function handleLoader({ request, params }: LoaderFunctionArgs) {
 }
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  const adminUser = await requireAdminApiRequest(request);
+  const adminUser = await requireAdminApiRequest(request, {
+    capability: "BACK_OFFICE_EDIT",
+    organizationId: () => projectOrganizationId(params.projectId),
+  });
 
   if (request.method !== "POST") {
     return json({ error: "method not allowed" }, { status: 405, headers: { Allow: "POST" } });

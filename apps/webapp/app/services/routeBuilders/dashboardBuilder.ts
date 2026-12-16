@@ -14,6 +14,7 @@
 // closure body's dynamic import only resolves at server runtime.
 
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/server-runtime";
+import type { StaffCapability } from "@trigger.dev/plugins";
 import type { RbacAbility, RbacResource } from "@trigger.dev/rbac";
 import type { z } from "zod";
 import type { RequestFeatureName } from "../requestFeature.server";
@@ -40,8 +41,23 @@ export type SessionUser = {
 // builder throws a permission-denied 403, rendered as the permission panel by
 // the nearest route ErrorBoundary (RouteErrorDisplay), unless
 // `unauthorizedRedirect` is set; `message` customizes the panel copy.
+//
+// `orStaff` also lets in a non-admin whose staff access grant holds the capability, or any of a
+// list of them. Org capabilities act in the org the route's own `orgId` or `organizationId` param
+// names; a route without one refuses. "LISTS" opens the admin lists to anyone who may see at least
+// one org there; "STAFF" opens the admin layout to them and to staff who may request grants. The
+// check uses the signed-in staff member, never an impersonated user, and actions stay wrapped in
+// the admin audit. Every `requireSuper` route sets `orStaff`, or `adminOnly` with the reason no
+// grant may open it: test/adminRouteCapabilities.test.ts fails otherwise.
+export type StaffRouteAccess = StaffCapability | "LISTS" | "STAFF";
+
 export type AuthorizationOption =
-  | { requireSuper: true; message?: string }
+  | {
+      requireSuper: true;
+      orStaff?: StaffRouteAccess | readonly StaffRouteAccess[];
+      adminOnly?: string;
+      message?: string;
+    }
   | {
       action: string;
       resource: RbacResource | RbacResource[];
@@ -72,6 +88,8 @@ export type DashboardLoaderOptions<TParams, TSearchParams, TContext extends Auth
   // With `requireSuper`: answer a non-admin with 404 instead of the redirect home, so the route's
   // loader and action don't reveal that they exist.
   notFoundWhenUnauthorized?: boolean;
+  // A chrome-only layout: it still gates, but its load isn't recorded; the page under it is.
+  layout?: boolean;
   // Opt-in metrics label for the request and its ClickHouse queries.
   feature?: RequestFeatureName;
 };
@@ -94,7 +112,7 @@ export function dashboardLoader<
   options: DashboardLoaderOptions<TParams, TSearchParams, TContext>,
   handler: (args: DashboardLoaderHandlerArgs<TParams, TSearchParams, TContext>) => Promise<TReturn>
 ) {
-  return async function loader({ request, params }: LoaderFunctionArgs): Promise<TReturn> {
+  const run = async ({ request, params }: LoaderFunctionArgs): Promise<TReturn> => {
     // Server-only — see comment at top. Node caches the module after the
     // first call, so the dynamic import is effectively free past warmup.
     const { authenticateAndAuthorize } = await import("./dashboardBuilder.server");
@@ -113,6 +131,14 @@ export function dashboardLoader<
         request,
       });
     });
+  };
+
+  return async function loader(args: LoaderFunctionArgs): Promise<TReturn> {
+    if (!(options.authorization && "requireSuper" in options.authorization) || options.layout)
+      return run(args);
+    // A page a staff grant opens is a use of that grant, so it's recorded with it.
+    const { withAdminAudit } = await import("../adminAudit/adminAudit.server");
+    return withAdminAudit(run, { onlyGranted: true })(args);
   };
 }
 
@@ -149,7 +175,8 @@ export function dashboardAction<
   };
 
   return async function action(args: ActionFunctionArgs): Promise<TReturn> {
-    if (!(options.authorization && "requireSuper" in options.authorization)) return run(args);
+    if (!(options.authorization && "requireSuper" in options.authorization) || options.layout)
+      return run(args);
     const { withAdminAudit } = await import("../adminAudit/adminAudit.server");
     return withAdminAudit(run)(args);
   };

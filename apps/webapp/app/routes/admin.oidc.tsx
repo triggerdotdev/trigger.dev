@@ -46,27 +46,30 @@ const ISSUER_SETTING: Record<Purpose, string> = {
   INTERNAL_RUN: "RUN_TOKEN_ISSUER_URL",
 };
 
-export const loader = dashboardLoader({ authorization: { requireSuper: true } }, async () => {
-  const [external, internal] = await Promise.all([
-    externalOidcSigningService.getSigningStatus(),
-    internalRunSigningService.getSigningStatus(),
-  ]);
-  return typedjson(
-    {
-      keySets: [
-        { purpose: "EXTERNAL_OIDC" as const, issuer: env.OIDC_ISSUER_URL, status: external },
-        { purpose: "INTERNAL_RUN" as const, issuer: env.RUN_TOKEN_ISSUER_URL, status: internal },
-      ],
-      now: Date.now(),
-    },
-    {
-      headers: { "Cache-Control": "no-store" },
-    }
-  );
-});
+export const loader = dashboardLoader(
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_SECURITY" } },
+  async () => {
+    const [external, internal] = await Promise.all([
+      externalOidcSigningService.getSigningStatus(),
+      internalRunSigningService.getSigningStatus(),
+    ]);
+    return typedjson(
+      {
+        keySets: [
+          { purpose: "EXTERNAL_OIDC" as const, issuer: env.OIDC_ISSUER_URL, status: external },
+          { purpose: "INTERNAL_RUN" as const, issuer: env.RUN_TOKEN_ISSUER_URL, status: internal },
+        ],
+        now: Date.now(),
+      },
+      {
+        headers: { "Cache-Control": "no-store" },
+      }
+    );
+  }
+);
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_SECURITY" } },
   async ({ request, user }) => {
     if (request.method !== "POST") {
       return typedjson(

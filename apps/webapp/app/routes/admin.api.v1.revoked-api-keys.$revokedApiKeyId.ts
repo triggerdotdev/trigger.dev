@@ -16,7 +16,7 @@ const RequestBodySchema = z.object({
 });
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  const admin = await requireAdminApiRequest(request);
+  const admin = await requireAdminApiRequest(request, { capability: "PLATFORM_SECURITY" });
 
   const { revokedApiKeyId } = ParamsSchema.parse(params);
 

@@ -23,13 +23,16 @@ import {
   writeQueueMetricsControls,
 } from "~/v3/queueMetrics.server";
 
-export const loader = dashboardLoader({ authorization: { requireSuper: true } }, async () => {
-  const [controls, streams] = await Promise.all([
-    readQueueMetricsControls(),
-    probeQueueMetricsStreams(),
-  ]);
-  return typedjson({ controls, streams });
-});
+export const loader = dashboardLoader(
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_OPS" } },
+  async () => {
+    const [controls, streams] = await Promise.all([
+      readQueueMetricsControls(),
+      probeQueueMetricsStreams(),
+    ]);
+    return typedjson({ controls, streams });
+  }
+);
 
 const BodySchema = z.object({
   enabled: z.boolean().optional(),
@@ -37,7 +40,7 @@ const BodySchema = z.object({
 });
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_OPS" } },
   async ({ request }) => {
     let body: unknown;
     try {

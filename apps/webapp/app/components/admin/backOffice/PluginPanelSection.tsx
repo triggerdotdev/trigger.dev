@@ -6,11 +6,12 @@ import type {
   AdminTone,
   AdminValue,
 } from "@trigger.dev/plugins";
-import { useState } from "react";
+import { type ComponentProps, Fragment, useState } from "react";
 import { InlineCode } from "~/components/code/InlineCode";
 import { Badge } from "~/components/primitives/Badge";
 import { Button } from "~/components/primitives/Buttons";
 import { Callout } from "~/components/primitives/Callout";
+import { DateTime, RelativeDateTime } from "~/components/primitives/DateTime";
 import { Dialog, DialogContent, DialogHeader, DialogTrigger } from "~/components/primitives/Dialog";
 import { FormButtons } from "~/components/primitives/FormButtons";
 import { FormError } from "~/components/primitives/FormError";
@@ -19,6 +20,7 @@ import { Hint } from "~/components/primitives/Hint";
 import { Input } from "~/components/primitives/Input";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
+import { PaginationControls } from "~/components/primitives/Pagination";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import * as Property from "~/components/primitives/PropertyTable";
 import { Select, SelectItem } from "~/components/primitives/Select";
@@ -58,14 +60,32 @@ type Props = {
   /** Shown in green at the top of the section after an action of this section succeeded. */
   savedMessage?: string | null;
   isSubmitting: boolean;
+  /**
+   * A whole plugin page's section: a heading over a full-width table, as the admin lists are.
+   * Otherwise a card, like the other sections on an organization's page.
+   */
+  plain?: boolean;
 };
 
 /** Renders a section a plugin describes: properties, a table with row actions, and actions. */
-export function PluginPanelSection({ panel, pluginId, result, savedMessage, isSubmitting }: Props) {
+export function PluginPanelSection({
+  panel,
+  pluginId,
+  result,
+  savedMessage,
+  isSubmitting,
+  plain,
+}: Props) {
   const actionProps = { pluginId, result, isSubmitting };
+  const rowBackground = plain ? "bg-background-dimmed" : "bg-background-bright";
 
   return (
-    <section className="flex min-w-0 flex-col gap-3 rounded-md border border-grid-bright bg-background-bright p-4">
+    <section
+      className={cn(
+        "flex min-w-0 flex-col gap-3",
+        !plain && "rounded-md border border-grid-bright bg-background-bright p-4"
+      )}
+    >
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex items-center gap-1.5">
@@ -120,7 +140,11 @@ export function PluginPanelSection({ panel, pluginId, result, savedMessage, isSu
       )}
 
       {panel.table && (
-        <div className="-mx-4">
+        <RowCards table={panel.table} background={rowBackground} actionProps={actionProps} />
+      )}
+
+      {panel.table && (
+        <div className={cn("hidden md:block", !plain && "-mx-4")}>
           <Table>
             <TableHeader>
               <TableRow>
@@ -134,7 +158,7 @@ export function PluginPanelSection({ panel, pluginId, result, savedMessage, isSu
                   </TableHeaderCell>
                 ))}
                 {panel.table.rows.some((row) => row.actions?.length) && (
-                  <TableHeaderCell hiddenLabel alignment="right" className={stickyHeaderClassName}>
+                  <TableHeaderCell hiddenLabel alignment="right">
                     Actions
                   </TableHeaderCell>
                 )}
@@ -166,7 +190,7 @@ export function PluginPanelSection({ panel, pluginId, result, savedMessage, isSu
                       </TableCell>
                     ))}
                     {panel.table!.rows.some((r) => r.actions?.length) && (
-                      <TableCell alignment="right" isSticky className={stickyClassName}>
+                      <TableCell alignment="right">
                         <div className="flex items-center justify-end gap-1">
                           {row.actions?.map((action) => (
                             <PluginActionButton
@@ -185,18 +209,94 @@ export function PluginPanelSection({ panel, pluginId, result, savedMessage, isSu
               )}
             </TableBody>
           </Table>
+          {panel.table.pagination && (
+            <div className={cn("flex pt-3", !plain && "px-4")}>
+              <PaginationControls
+                currentPage={panel.table.pagination.page}
+                totalPages={panel.table.pagination.totalPages}
+              />
+            </div>
+          )}
         </div>
       )}
     </section>
   );
 }
 
+/**
+ * Below md a table's rows stack as cards, each column a labelled line, so a phone reads a row
+ * without scrolling sideways. The table takes over from md up.
+ */
+function RowCards({
+  table,
+  background,
+  actionProps,
+}: {
+  table: NonNullable<AdminPanel["table"]>;
+  background: string;
+  actionProps: Omit<ComponentProps<typeof PluginActionButton>, "action" | "size" | "quiet">;
+}) {
+  return (
+    <div className="flex flex-col gap-2 md:hidden">
+      {table.rows.length === 0 ? (
+        <Paragraph variant="small" className="text-text-dimmed">
+          {table.emptyText}
+        </Paragraph>
+      ) : (
+        table.rows.map((row) => (
+          <div
+            key={row.id}
+            className={cn(
+              "flex flex-col gap-2 rounded-md border border-grid-bright p-3",
+              background
+            )}
+          >
+            <dl className="grid grid-cols-[minmax(5rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+              {table.columns
+                .filter((column) => !isBlank(row.cells[column.key]))
+                .map((column) => (
+                  <Fragment key={column.key}>
+                    <dt className="text-xs text-text-dimmed">{column.label}</dt>
+                    <dd className="min-w-0 text-sm">
+                      <AdminValueView value={row.cells[column.key]} />
+                    </dd>
+                  </Fragment>
+                ))}
+            </dl>
+            {row.actions && row.actions.length > 0 && (
+              <div className="flex flex-wrap items-center justify-end gap-1 border-t border-grid-bright pt-2">
+                {row.actions.map((action) => (
+                  <PluginActionButton
+                    key={pluginActionKey(action.intent, action.values)}
+                    action={action}
+                    size="small"
+                    quiet
+                    {...actionProps}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ))
+      )}
+      {table.pagination && (
+        <PaginationControls
+          currentPage={table.pagination.page}
+          totalPages={table.pagination.totalPages}
+        />
+      )}
+    </div>
+  );
+}
+
+/** A cell with nothing to show, left out of a row's card. */
+function isBlank(value: AdminValue | undefined): boolean {
+  if (value === undefined || value === "") return true;
+  return typeof value === "object" && value.text === "" && !value.date && !value.secondary;
+}
+
 /** Wrapping columns break long text, even without spaces, instead of widening the table. */
 const wrapClassName = "min-w-40 whitespace-normal [overflow-wrap:anywhere]";
-/** Row actions stay in view when a wide table scrolls sideways. */
-const stickyClassName = "sticky right-0 bg-background-bright";
-/** The header row has its own background, so its sticky cell matches it rather than the panel. */
-const stickyHeaderClassName = "sticky right-0 bg-background-dimmed";
 
 const toneClasses: Record<AdminTone, string> = {
   default: "text-text-bright",
@@ -212,8 +312,27 @@ function AdminValueView({ value, inTable }: { value: AdminValue; inTable?: boole
   if (typeof value === "string")
     return <span className={cn("text-text-bright", breakClassName)}>{value}</span>;
   const tone = toneClasses[value.tone ?? "default"];
-  let content = value.badge ? (
-    <Badge variant="small">{value.text}</Badge>
+  let content = value.date ? (
+    <span className={cn(tone, "whitespace-nowrap")}>
+      {value.date.style === "relative" ? (
+        <RelativeDateTime date={value.date.at} />
+      ) : (
+        <DateTime date={value.date.at} />
+      )}
+    </span>
+  ) : value.badge ? (
+    // Content-wide, not cell-wide. A toned badge (warning, dimmed) takes the tone's color, not blue.
+    <Badge
+      variant="small"
+      className={cn(
+        "w-fit",
+        // Outside a table a long badge wraps rather than running out of its card.
+        !inTable && "h-auto min-h-5 whitespace-normal py-0.5 [overflow-wrap:anywhere]",
+        value.tone && tone
+      )}
+    >
+      {value.text}
+    </Badge>
   ) : value.code ? (
     // In a table a key or slug stays on one line; a dash is not a place to break it.
     <InlineCode
@@ -234,9 +353,30 @@ function AdminValueView({ value, inTable }: { value: AdminValue; inTable?: boole
         {content}
       </Link>
     );
+  } else if (value.url && value.url.startsWith("https://")) {
+    content = (
+      <a
+        href={value.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline decoration-charcoal-500 underline-offset-2 transition-colors hover:decoration-text-bright focus-visible:focus-custom"
+      >
+        {content}
+      </a>
+    );
   }
   if (value.tooltip) {
-    return <SimpleTooltip button={content} buttonClassName="text-left" content={value.tooltip} />;
+    content = (
+      <SimpleTooltip button={content} buttonClassName="text-left" content={value.tooltip} />
+    );
+  }
+  if (value.secondary) {
+    return (
+      <span className="flex flex-col">
+        {content}
+        <span className={cn("text-xs text-text-dimmed", breakClassName)}>{value.secondary}</span>
+      </span>
+    );
   }
   return content;
 }
@@ -301,7 +441,7 @@ function ActionDialog({
   actionKey,
   errors,
 }: ActionButtonProps & { actionKey: string; errors: FieldErrors | null }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(action.open ?? false);
   const [values, setValues] = useState<Record<string, string>>(() => initialValues(action.fields));
   const navigation = useNavigation();
 
@@ -322,7 +462,9 @@ function ActionDialog({
     const value = values[field.name] ?? "";
     // Exact match, as the server validates it: "BAN " must not enable the button.
     if (field.mustEqual !== undefined) return value !== field.mustEqual;
-    return field.required !== false && field.kind !== "select" && value.trim() === "";
+    // A select only counts as empty when none of its options is the empty value.
+    if (field.kind === "select" && field.options?.some((o) => o.value === "")) return false;
+    return field.required !== false && value.trim() === "";
   });
 
   return (
@@ -338,12 +480,13 @@ function ActionDialog({
           {action.label}
         </Button>
       </DialogTrigger>
-      {/* Short windows: the fields scroll between the fixed title and buttons. */}
-      <DialogContent className="max-h-[90vh] max-w-md grid-rows-[auto_minmax(0,1fr)]">
+      {/* Short windows: the fields scroll between the fixed title and buttons. dvh follows a phone's
+          browser bars, and the fields' scroll doesn't chain to the page behind. */}
+      <DialogContent className="max-h-[90dvh] max-w-md grid-rows-[auto_minmax(0,1fr)]">
         <DialogHeader>{action.label}</DialogHeader>
         <Form method="post" className="flex min-h-0 flex-col gap-4 pt-3">
           <HiddenInputs action={action} pluginId={pluginId} />
-          <div className="-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4 pb-1 scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
+          <div className="-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pb-1 scrollbar-thin scrollbar-track-transparent scrollbar-thumb-surface-control">
             {action.warning && <Callout variant="warning">{action.warning}</Callout>}
             {action.description && (
               <Paragraph variant="small" className="text-text-dimmed">
@@ -444,7 +587,11 @@ function ActionFieldInput({
           items={field.options ?? []}
           variant="secondary/medium"
           dropdownIcon
-          text={(field.options ?? []).find((o) => o.value === value)?.label}
+          text={
+            (field.options ?? []).find((o) => o.value === value)?.label ?? (
+              <span className="text-text-dimmed">{field.placeholder ?? "Choose one"}</span>
+            )
+          }
         >
           {(field.options ?? []).map((option) => (
             <SelectItem key={option.value} value={option.value}>

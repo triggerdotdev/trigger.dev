@@ -62,18 +62,23 @@ import {
 } from "~/components/admin/backOffice/WebhookLimitsSection";
 import { handleWebhookLimitsAction } from "~/components/admin/backOffice/WebhookLimitsSection.server";
 import { webhookLimitsFromConfig } from "~/v3/webhookLimits.server";
+import { ConcurrencySection } from "~/components/admin/backOffice/ConcurrencySection";
+import { environmentFullTitle } from "~/components/environments/EnvironmentLabel";
 import { LinkButton } from "~/components/primitives/Buttons";
 import { CopyableText } from "~/components/primitives/CopyableText";
 import { Header1 } from "~/components/primitives/Headers";
+import { Callout } from "~/components/primitives/Callout";
 import { Paragraph } from "~/components/primitives/Paragraph";
 import { prisma } from "~/db.server";
 import {
+  ACCESS_POLICY_ID,
   organizationPluginPanels,
   performOrganizationPluginAction,
   pluginActionFields,
   requirePluginAdmin,
 } from "~/services/adminPluginPages.server";
 import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashboardBuilder";
+import { realStaffUser, requireStaffAccess, staffHolds } from "~/services/staffAccessRoute.server";
 
 const SAVED_QUERY_KEY = "saved";
 
@@ -81,10 +86,29 @@ const ParamsSchema = z.object({
   orgId: z.string(),
 });
 
+// Not found, never a redirect: a grantee learns nothing about orgs outside their grants.
+const notFound = () => new Response("Not Found", { status: 404 });
+
 export const loader = dashboardLoader(
-  { authorization: { requireSuper: true }, params: ParamsSchema },
-  async ({ params }) => {
+  {
+    // PLATFORM_SECURITY alone opens the page with only its Support Access and ban panels.
+    authorization: { requireSuper: true, orStaff: ["BACK_OFFICE_VIEW", "PLATFORM_SECURITY"] },
+    notFoundWhenUnauthorized: true,
+    params: ParamsSchema,
+  },
+  async ({ params, request, user }) => {
     const orgId = params.orgId;
+    // The Support Access and ban panels need PLATFORM_SECURITY; other plugins' panels stay admin-only.
+    // The route's gate already asked these, so they cost no more queries.
+    const [view, edit, security, realUser] = await Promise.all([
+      staffHolds(request, user, orgId, "BACK_OFFICE_VIEW"),
+      staffHolds(request, user, orgId, "BACK_OFFICE_EDIT"),
+      staffHolds(request, user, null, "PLATFORM_SECURITY"),
+      realStaffUser(request, user),
+    ]);
+    const canView = view.level !== "none";
+    const canSecurity = security.level !== "none";
+    const isAdmin = realUser?.admin === true;
 
     const org = await prisma.organization.findFirst({
       where: { id: orgId },
@@ -97,6 +121,7 @@ export const loader = dashboardLoader(
         batchRateLimitConfig: true,
         bufferRateLimitConfig: true,
         maximumProjectCount: true,
+        maximumConcurrencyLimit: true,
         webhookLimitsConfig: true,
         supportAccessMode: true,
       },
@@ -106,39 +131,102 @@ export const loader = dashboardLoader(
       throw new Response(null, { status: 404 });
     }
 
-    const apiEffective = resolveEffectiveApiRateLimit(org.apiRateLimiterConfig);
-    const batchEffective = resolveEffectiveBatchRateLimit(org.batchRateLimitConfig);
-    const bufferEffective = resolveEffectiveBufferRateLimit(org.bufferRateLimitConfig);
-
-    const webhookLimits = webhookLimitsFromConfig(org.webhookLimitsConfig);
-    const pluginSections = await organizationPluginPanels(org.id);
-    const allowedRegionsProjects = await loadAllowedRegionsProjects(org.id);
+    const pluginSections = (await organizationPluginPanels(org.id)).filter(({ pluginId }) =>
+      pluginId === ACCESS_POLICY_ID ? canSecurity : isAdmin
+    );
+    // Without BACK_OFFICE_VIEW the org's limits aren't loaded at all.
+    const limits = canView
+      ? {
+          apiEffective: resolveEffectiveApiRateLimit(org.apiRateLimiterConfig),
+          batchEffective: resolveEffectiveBatchRateLimit(org.batchRateLimitConfig),
+          bufferEffective: resolveEffectiveBufferRateLimit(org.bufferRateLimitConfig),
+          webhookLimits: webhookLimitsFromConfig(org.webhookLimitsConfig),
+          allowedRegionsProjects: await loadAllowedRegionsProjects(org.id),
+          concurrency: await loadConcurrency(org.id, org.maximumConcurrencyLimit),
+          maximumProjectCount: org.maximumProjectCount,
+          canEdit: edit.level !== "none",
+        }
+      : null;
 
     return typedjson({
-      org,
-      allowedRegionsProjects,
-      apiEffective,
-      batchEffective,
-      bufferEffective,
-      webhookLimits,
+      org: {
+        id: org.id,
+        slug: org.slug,
+        title: org.title,
+        supportAccessMode: canSecurity ? org.supportAccessMode : null,
+      },
+      limits,
       pluginSections,
     });
   }
 );
 
+const CONCURRENCY_ENVIRONMENTS = 50;
+
+/** The org's limit and its environments' limits, as the customer's Concurrency page shows them. */
+async function loadConcurrency(organizationId: string, organizationLimit: number) {
+  const rows = await prisma.runtimeEnvironment.findMany({
+    where: { organizationId, archivedAt: null, branchName: null },
+    select: {
+      id: true,
+      type: true,
+      branchName: true,
+      maximumConcurrencyLimit: true,
+      concurrencyLimitBurstFactor: true,
+      project: { select: { name: true } },
+      orgMember: { select: { user: { select: { email: true } } } },
+    },
+    orderBy: [{ projectId: "asc" }, { type: "asc" }],
+    take: CONCURRENCY_ENVIRONMENTS + 1,
+  });
+  return {
+    organizationLimit,
+    more: rows.length > CONCURRENCY_ENVIRONMENTS,
+    environments: rows.slice(0, CONCURRENCY_ENVIRONMENTS).map((env) => {
+      const owner = env.type === "DEVELOPMENT" ? env.orgMember?.user.email : undefined;
+      return {
+        id: env.id,
+        project: env.project.name,
+        label: owner ? `${environmentFullTitle(env)}: ${owner}` : environmentFullTitle(env),
+        limit: env.maximumConcurrencyLimit,
+        burst: Math.floor(env.maximumConcurrencyLimit * env.concurrencyLimitBurstFactor.toNumber()),
+      };
+    }),
+  };
+}
+
 export const action = dashboardAction(
   // A non-admin's action gets a 404, as on the plugin pages: never a hint the route exists.
-  { authorization: { requireSuper: true }, notFoundWhenUnauthorized: true, params: ParamsSchema },
+  {
+    // PLATFORM_SECURITY gets as far as its own intents; every other intent asks for BACK_OFFICE_EDIT.
+    authorization: { requireSuper: true, orStaff: ["BACK_OFFICE_EDIT", "PLATFORM_SECURITY"] },
+    notFoundWhenUnauthorized: true,
+    params: ParamsSchema,
+  },
   async ({ user, params, request }) => {
     const orgId = params.orgId;
 
     const formData = await request.formData();
     const intent = formData.get("intent");
+    // Changes record the real staff member: in a Support Access session `user` is the customer.
+    const staffId = async () => {
+      const realUser = await realStaffUser(request, user);
+      if (!realUser) throw notFound();
+      return realUser.id;
+    };
 
     if (typeof intent === "string" && intent.startsWith(PLUGIN_INTENT_PREFIX)) {
-      // Plugins act as the real admin, never as a user being impersonated.
-      const adminUserId = await requirePluginAdmin(request, user);
       const pluginId = String(formData.get("plugin") ?? "");
+      // Plugins act as the real staff member, never as a user being impersonated.
+      let adminUserId: string;
+      if (pluginId === ACCESS_POLICY_ID) {
+        await requireStaffAccess(request, user, null, "PLATFORM_SECURITY", notFound);
+        const realUser = await realStaffUser(request, user);
+        if (!realUser) throw notFound();
+        adminUserId = realUser.id;
+      } else {
+        adminUserId = await requirePluginAdmin(request, user);
+      }
       const result = await performOrganizationPluginAction({
         pluginId,
         organizationId: orgId,
@@ -161,7 +249,8 @@ export const action = dashboardAction(
     }
 
     if (intent === SUPPORT_ACCESS_INTENT) {
-      const result = await handleSupportAccessAction(formData, orgId, user.id);
+      await requireStaffAccess(request, user, null, "PLATFORM_SECURITY", notFound);
+      const result = await handleSupportAccessAction(formData, orgId, await staffId());
       if (!result.ok) {
         return typedjson(
           { section: SUPPORT_ACCESS_SAVED_VALUE, errors: result.errors },
@@ -173,8 +262,10 @@ export const action = dashboardAction(
       );
     }
 
+    await requireStaffAccess(request, user, orgId, "BACK_OFFICE_EDIT", notFound);
+
     if (intent === MAX_PROJECTS_INTENT) {
-      const result = await handleMaxProjectsAction(formData, orgId, user.id);
+      const result = await handleMaxProjectsAction(formData, orgId, await staffId());
       if (!result.ok) {
         return typedjson(
           { section: MAX_PROJECTS_SAVED_VALUE, errors: result.errors },
@@ -187,7 +278,7 @@ export const action = dashboardAction(
     }
 
     if (intent === ALLOWED_REGIONS_INTENT) {
-      const result = await handleAllowedRegionsAction(formData, orgId, user.id);
+      const result = await handleAllowedRegionsAction(formData, orgId, await staffId());
       if (!result.ok) {
         return typedjson(
           { section: ALLOWED_REGIONS_SAVED_VALUE, errors: result.errors },
@@ -200,7 +291,7 @@ export const action = dashboardAction(
     }
 
     if (intent === WEBHOOK_LIMITS_INTENT) {
-      const result = await handleWebhookLimitsAction(formData, orgId, user.id);
+      const result = await handleWebhookLimitsAction(formData, orgId, await staffId());
       if (!result.ok) {
         return typedjson(
           { section: WEBHOOK_LIMITS_SAVED_VALUE, errors: result.errors },
@@ -213,7 +304,7 @@ export const action = dashboardAction(
     }
 
     if (intent === API_RATE_LIMIT_INTENT) {
-      const result = await handleApiRateLimitAction(formData, orgId, user.id);
+      const result = await handleApiRateLimitAction(formData, orgId, await staffId());
       if (!result.ok) {
         return typedjson(
           { section: API_RATE_LIMIT_SAVED_VALUE, errors: result.errors },
@@ -226,7 +317,7 @@ export const action = dashboardAction(
     }
 
     if (intent === BATCH_RATE_LIMIT_INTENT) {
-      const result = await handleBatchRateLimitAction(formData, orgId, user.id);
+      const result = await handleBatchRateLimitAction(formData, orgId, await staffId());
       if (!result.ok) {
         return typedjson(
           { section: BATCH_RATE_LIMIT_SAVED_VALUE, errors: result.errors },
@@ -239,7 +330,7 @@ export const action = dashboardAction(
     }
 
     if (intent === BUFFER_RATE_LIMIT_INTENT) {
-      const result = await handleBufferRateLimitAction(formData, orgId, user.id);
+      const result = await handleBufferRateLimitAction(formData, orgId, await staffId());
       if (!result.ok) {
         return typedjson(
           { section: BUFFER_RATE_LIMIT_SAVED_VALUE, errors: result.errors },
@@ -256,15 +347,7 @@ export const action = dashboardAction(
 );
 
 export default function BackOfficeOrgPage() {
-  const {
-    org,
-    allowedRegionsProjects,
-    apiEffective,
-    batchEffective,
-    bufferEffective,
-    webhookLimits,
-    pluginSections,
-  } = useTypedLoaderData<typeof loader>();
+  const { org, limits, pluginSections } = useTypedLoaderData<typeof loader>();
   const actionData = useTypedActionData<typeof action>();
   const navigation = useNavigation();
   const submittingIntent = navigation.formData?.get("intent");
@@ -333,6 +416,22 @@ export default function BackOfficeOrgPage() {
         </LinkButton>
       </div>
 
+      {limits && !limits.canEdit && (
+        <Callout
+          variant="info"
+          cta={
+            <LinkButton
+              to={`/admin/access?${new URLSearchParams({ request: org.slug, preset: "limits" })}`}
+              variant="secondary/small"
+            >
+              Request access
+            </LinkButton>
+          }
+        >
+          View only. Changing limits needs a Limit change grant.
+        </Callout>
+      )}
+
       {pluginSections.map(({ pluginId, panels }) =>
         panels.map((panel, index) => (
           <PluginPanelSection
@@ -350,55 +449,73 @@ export default function BackOfficeOrgPage() {
         ))
       )}
 
-      <SupportAccessSection
-        mode={org.supportAccessMode}
-        error={errorSection === SUPPORT_ACCESS_SAVED_VALUE ? errors?.disallowed?.[0] : undefined}
-        savedJustNow={savedSection === SUPPORT_ACCESS_SAVED_VALUE}
-        isSubmitting={isSubmittingSupportAccess}
-      />
+      {org.supportAccessMode && (
+        <SupportAccessSection
+          mode={org.supportAccessMode}
+          error={errorSection === SUPPORT_ACCESS_SAVED_VALUE ? errors?.disallowed?.[0] : undefined}
+          savedJustNow={savedSection === SUPPORT_ACCESS_SAVED_VALUE}
+          isSubmitting={isSubmittingSupportAccess}
+        />
+      )}
 
-      <ApiRateLimitSection
-        effective={apiEffective}
-        errors={errorSection === API_RATE_LIMIT_SAVED_VALUE ? errors : null}
-        savedJustNow={savedSection === API_RATE_LIMIT_SAVED_VALUE}
-        isSubmitting={isSubmittingApi}
-      />
+      {limits && (
+        <>
+          <ApiRateLimitSection
+            effective={limits.apiEffective}
+            errors={errorSection === API_RATE_LIMIT_SAVED_VALUE ? errors : null}
+            savedJustNow={savedSection === API_RATE_LIMIT_SAVED_VALUE}
+            canEdit={limits.canEdit}
+            isSubmitting={isSubmittingApi}
+          />
 
-      <BatchRateLimitSection
-        effective={batchEffective}
-        errors={errorSection === BATCH_RATE_LIMIT_SAVED_VALUE ? errors : null}
-        savedJustNow={savedSection === BATCH_RATE_LIMIT_SAVED_VALUE}
-        isSubmitting={isSubmittingBatch}
-      />
+          <BatchRateLimitSection
+            effective={limits.batchEffective}
+            errors={errorSection === BATCH_RATE_LIMIT_SAVED_VALUE ? errors : null}
+            savedJustNow={savedSection === BATCH_RATE_LIMIT_SAVED_VALUE}
+            canEdit={limits.canEdit}
+            isSubmitting={isSubmittingBatch}
+          />
 
-      <BufferRateLimitSection
-        effective={bufferEffective}
-        errors={errorSection === BUFFER_RATE_LIMIT_SAVED_VALUE ? errors : null}
-        savedJustNow={savedSection === BUFFER_RATE_LIMIT_SAVED_VALUE}
-        isSubmitting={isSubmittingBuffer}
-      />
+          <BufferRateLimitSection
+            effective={limits.bufferEffective}
+            errors={errorSection === BUFFER_RATE_LIMIT_SAVED_VALUE ? errors : null}
+            savedJustNow={savedSection === BUFFER_RATE_LIMIT_SAVED_VALUE}
+            canEdit={limits.canEdit}
+            isSubmitting={isSubmittingBuffer}
+          />
 
-      <MaxProjectsSection
-        maximumProjectCount={org.maximumProjectCount}
-        errors={errorSection === MAX_PROJECTS_SAVED_VALUE ? errors : null}
-        savedJustNow={savedSection === MAX_PROJECTS_SAVED_VALUE}
-        isSubmitting={isSubmittingMaxProjects}
-      />
+          <MaxProjectsSection
+            maximumProjectCount={limits.maximumProjectCount}
+            errors={errorSection === MAX_PROJECTS_SAVED_VALUE ? errors : null}
+            savedJustNow={savedSection === MAX_PROJECTS_SAVED_VALUE}
+            canEdit={limits.canEdit}
+            isSubmitting={isSubmittingMaxProjects}
+          />
 
-      <AllowedRegionsSection
-        projects={allowedRegionsProjects}
-        errors={errorSection === ALLOWED_REGIONS_SAVED_VALUE ? errors : null}
-        savedJustNow={savedSection === ALLOWED_REGIONS_SAVED_VALUE}
-        isSubmitting={isSubmittingAllowedRegions}
-      />
+          <ConcurrencySection
+            organizationLimit={limits.concurrency.organizationLimit}
+            environments={limits.concurrency.environments}
+            more={limits.concurrency.more}
+          />
 
-      <WebhookLimitsSection
-        limits={webhookLimits.limits}
-        overrides={webhookLimits.overrides}
-        errors={errorSection === WEBHOOK_LIMITS_SAVED_VALUE ? errors : null}
-        savedJustNow={savedSection === WEBHOOK_LIMITS_SAVED_VALUE}
-        isSubmitting={isSubmittingWebhookLimits}
-      />
+          <AllowedRegionsSection
+            projects={limits.allowedRegionsProjects}
+            errors={errorSection === ALLOWED_REGIONS_SAVED_VALUE ? errors : null}
+            savedJustNow={savedSection === ALLOWED_REGIONS_SAVED_VALUE}
+            canEdit={limits.canEdit}
+            isSubmitting={isSubmittingAllowedRegions}
+          />
+
+          <WebhookLimitsSection
+            limits={limits.webhookLimits.limits}
+            overrides={limits.webhookLimits.overrides}
+            errors={errorSection === WEBHOOK_LIMITS_SAVED_VALUE ? errors : null}
+            savedJustNow={savedSection === WEBHOOK_LIMITS_SAVED_VALUE}
+            canEdit={limits.canEdit}
+            isSubmitting={isSubmittingWebhookLimits}
+          />
+        </>
+      )}
     </div>
   );
 }

@@ -71,6 +71,7 @@ type TraceChunkPresenterDeps = {
 
 type RunAccess = {
   userId: string;
+  organizationSlug: string;
   projectSlug: string;
   environmentSlug: string;
   runFriendlyId: string;
@@ -92,6 +93,7 @@ export class TraceChunkPresenter {
 
   public async call({
     userId,
+    organizationSlug,
     projectSlug,
     environmentSlug,
     runFriendlyId,
@@ -119,7 +121,8 @@ export class TraceChunkPresenter {
       { select: chunkRunSelect }
     );
     const environment =
-      run && (await this.#authorize(run, { userId, projectSlug, environmentSlug }));
+      run &&
+      (await this.#authorize(run, { userId, organizationSlug, projectSlug, environmentSlug }));
 
     if (!run || !environment) {
       return undefined;
@@ -182,6 +185,7 @@ export class TraceChunkPresenter {
   /** A run's first chunk as a progressive trace payload, without the run page's summary fallback. */
   public async start({
     userId,
+    organizationSlug,
     projectSlug,
     environmentSlug,
     runFriendlyId,
@@ -206,7 +210,8 @@ export class TraceChunkPresenter {
       { select: startRunSelect }
     );
     const environment =
-      run && (await this.#authorize(run, { userId, projectSlug, environmentSlug }));
+      run &&
+      (await this.#authorize(run, { userId, organizationSlug, projectSlug, environmentSlug }));
 
     if (!run || !environment) {
       return undefined;
@@ -265,16 +270,16 @@ export class TraceChunkPresenter {
     return first;
   }
 
-  // Org membership on the run's project, and the run's environment must be the one in the URL.
+  // The run's project must be in the URL's org, with the user a member, and the run's environment must be the one in the URL.
   async #authorize(
     run: { projectId: string; runtimeEnvironmentId: string },
-    { userId, projectSlug, environmentSlug }: Omit<RunAccess, "runFriendlyId">
+    { userId, organizationSlug, projectSlug, environmentSlug }: Omit<RunAccess, "runFriendlyId">
   ) {
     const authorizedProject = await this.#deps.prismaClient.project.findFirst({
       where: {
         id: run.projectId,
         slug: projectSlug,
-        organization: { members: { some: { userId } } },
+        organization: { slug: organizationSlug, members: { some: { userId } } },
       },
       select: { id: true },
     });

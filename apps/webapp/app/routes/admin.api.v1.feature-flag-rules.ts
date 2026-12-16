@@ -21,7 +21,7 @@ const ActionSchema = z.object({
 
 /** Passes an admin action to the flag rules plugin. */
 async function handleAction({ request }: ActionFunctionArgs) {
-  const user = await requireAdminApiRequest(request);
+  const user = await requireAdminApiRequest(request, { capability: "PLATFORM_CONFIG" });
   const body = ActionSchema.safeParse(await request.json().catch(() => null));
   if (!body.success) return json({ error: body.error.flatten() }, { status: 400 });
 

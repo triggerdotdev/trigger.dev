@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   userHasMfa: true,
   userIsAdmin: false,
   impersonating: false,
+  staffGrant: false,
+  queriedUserId: undefined as string | undefined,
 }));
 
 vi.mock("~/services/mfa/mfaRequirement.server", async (importOriginal) => {
@@ -21,10 +23,10 @@ vi.mock("~/services/mfa/mfaRequirement.server", async (importOriginal) => {
 vi.mock("~/db.server", () => ({
   prisma: {
     user: {
-      findFirst: async () => ({
-        mfaEnabledAt: h.userHasMfa ? new Date() : null,
-        admin: h.userIsAdmin,
-      }),
+      findFirst: async ({ where }: { where: { id: string } }) => {
+        h.queriedUserId = where.id;
+        return { mfaEnabledAt: h.userHasMfa ? new Date() : null, admin: h.userIsAdmin };
+      },
     },
   },
 }));
@@ -34,6 +36,11 @@ vi.mock("~/models/message.server", () => ({
 }));
 vi.mock("~/services/impersonation.server", () => ({
   getImpersonationId: async () => (h.impersonating ? "user_target" : undefined),
+  getImpersonationStaffGrant: async () =>
+    h.staffGrant ? { grantId: "grant_1", organizationId: "org" } : undefined,
+}));
+vi.mock("~/services/auth.server", () => ({
+  authenticator: { isAuthenticated: async () => ({ userId: "staff_member" }) },
 }));
 vi.mock("~/services/sessionStorage.server", () => ({
   getUserSession: async () => ({ get: () => h.verifiedAt }),
@@ -61,6 +68,8 @@ beforeEach(() => {
     userHasMfa: true,
     userIsAdmin: false,
     impersonating: false,
+    staffGrant: false,
+    queriedUserId: undefined,
   });
   vi.mocked(isMfaSetupRequired).mockClear();
 });
@@ -110,6 +119,23 @@ describe("requireRecentMfa", () => {
     h.impersonating = true;
     await expect(
       requireRecentMfa(new Request(`${ORIGIN}/env-vars`), { ...options, userId: "user_target" })
+    ).resolves.toBeUndefined();
+  });
+
+  // Catches: a staff member impersonating through a grant skipping the org's step-up, or
+  // being asked for the impersonated member's code instead of their own.
+  it("asks a grantee impersonating a member for their own fresh check", async () => {
+    h.windowMinutes = 5;
+    h.impersonating = true;
+    h.staffGrant = true;
+    const target = { ...options, userId: "user_target" };
+    expect(await thrownLocation(requireRecentMfa(new Request(`${ORIGIN}/env-vars`), target))).toBe(
+      `/mfa/verify?redirectTo=${encodeURIComponent("/env-vars")}`
+    );
+    expect(h.queriedUserId).toBe("staff_member");
+    h.verifiedAt = Date.now();
+    await expect(
+      requireRecentMfa(new Request(`${ORIGIN}/env-vars`), target)
     ).resolves.toBeUndefined();
   });
 

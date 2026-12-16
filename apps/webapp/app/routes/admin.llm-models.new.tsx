@@ -10,9 +10,12 @@ import { dashboardAction, dashboardLoader } from "~/services/routeBuilders/dashb
 import { generateFriendlyId } from "~/v3/friendlyIdentifiers";
 import { llmPricingRegistry } from "~/v3/llmPricingRegistry.server";
 
-export const loader = dashboardLoader({ authorization: { requireSuper: true } }, async () => {
-  return typedjson({});
-});
+export const loader = dashboardLoader(
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" } },
+  async () => {
+    return typedjson({});
+  }
+);
 
 const CreateSchema = z.object({
   modelName: z.string().min(1),
@@ -28,7 +31,7 @@ const CreateSchema = z.object({
 });
 
 export const action = dashboardAction(
-  { authorization: { requireSuper: true } },
+  { authorization: { requireSuper: true, orStaff: "PLATFORM_CONFIG" } },
   async ({ request }) => {
     const formData = await request.formData();
     const raw = Object.fromEntries(formData);

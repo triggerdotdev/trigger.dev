@@ -20,7 +20,7 @@ const RequestBodySchema = z
   );
 
 async function handleAction({ request, params }: ActionFunctionArgs) {
-  const adminUser = await requireAdminApiRequest(request);
+  const adminUser = await requireAdminApiRequest(request, { capability: "PLATFORM_OPS" });
 
   if (request.method !== "POST") {
     return json({ error: "method not allowed" }, { status: 405, headers: { Allow: "POST" } });

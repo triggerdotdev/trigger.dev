@@ -14,6 +14,10 @@ import { extractClientIp } from "~/utils/extractClientIp.server";
 export type AdminAuditRequestState = {
   actor?: AdminAuditActor;
   bodySummary?: Promise<Record<string, unknown> | null>;
+  /** The staff access grant that allowed the request, when the actor isn't an admin. */
+  staffGrantId?: string;
+  /** What a plugin page action changed, recorded as `bodySummary.result`. */
+  result?: Record<string, unknown>;
 };
 
 const adminAuditStorage = new AsyncLocalStorage<AdminAuditRequestState>();
@@ -42,10 +46,23 @@ export async function getAdminAuditController(): Promise<AdminAuditController | 
  */
 export function noteAdminRequest(
   request: Request,
-  options: { actor?: AdminAuditActor; captureBody: boolean }
+  options: {
+    actor?: AdminAuditActor;
+    captureBody: boolean;
+    staffGrantId?: string;
+    result?: Record<string, unknown>;
+  }
 ): void {
   const state = adminAuditStorage.getStore();
   if (!state) return;
+
+  if (options.result) {
+    state.result = options.result;
+  }
+
+  if (options.staffGrantId) {
+    state.staffGrantId = options.staffGrantId;
+  }
 
   if (options.actor) {
     state.actor = options.actor;
@@ -77,7 +94,12 @@ export async function recordAdminPatCreated(params: {
       id: randomUUID(),
       time: new Date(),
       activity: "pat_created",
-      actor: { kind: "user_session", userId: params.userId, email: user.email, isAdmin: true },
+      actor: {
+        kind: "user_session",
+        userId: params.userId,
+        email: user.email,
+        isAdmin: user.admin,
+      },
       srcEndpoint: params.source ?? { ip: null, userAgent: null },
       http: null,
       requestId: getHttpContext()?.requestId ?? null,
@@ -104,6 +126,8 @@ export async function recordAdminImpersonationStarted(params: {
   /** "allow" for a full session, "scoped" for a customer-approved Support Access session. */
   access: string;
   supportAccessRequestId?: string;
+  /** The staff access grant that allowed the session, when the staff member isn't an admin. */
+  staffGrantId?: string;
 }): Promise<void> {
   try {
     const controller = await getAdminAuditController();
@@ -125,6 +149,7 @@ export async function recordAdminImpersonationStarted(params: {
         email: admin?.email,
         isAdmin: admin?.admin ?? false,
         impersonatedUserId: params.targetUserId,
+        ...(params.staffGrantId && { staffGrantId: params.staffGrantId }),
       },
       srcEndpoint: {
         ip: extractClientIp(request.headers.get("x-forwarded-for")),

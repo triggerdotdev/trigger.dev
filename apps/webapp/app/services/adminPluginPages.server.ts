@@ -3,6 +3,7 @@ import type {
   AdminPageListing,
   AdminPagesProvider,
   AdminPanel,
+  StaffCapability,
 } from "@trigger.dev/plugins";
 import { PLUGIN_PAGE_PATH } from "~/components/admin/backOffice/adminLinks";
 import { prisma } from "~/db.server";
@@ -12,18 +13,30 @@ import {
 } from "~/services/accessPolicy.server";
 import { logger } from "~/services/logger.server";
 import { getImpersonatorUserId } from "~/services/session.server";
-import { resolvePluginAdmin } from "~/services/pluginAdminAccess";
+import { AdminNotFound, resolvePluginAdmin } from "~/services/pluginAdminAccess";
+import {
+  realStaffUser,
+  staffAccessForRequest,
+  staffHolds,
+} from "~/services/staffAccessRoute.server";
+import { logStaffRefusal } from "~/services/staffAccess.server";
 import { getFeatureFlagRulesController } from "~/v3/featureFlagRules.server";
 
-/** A loaded plugin that adds back-office pages. The id keeps its form intents apart. */
-type PageProvider = { id: string; provider: AdminPagesProvider };
+/**
+ * A loaded plugin that adds back-office pages. The id keeps its form intents apart; the capability
+ * is the platform job a staff grant needs to open its pages (`User.admin` opens every one).
+ */
+type PageProvider = { id: string; provider: AdminPagesProvider; capability: StaffCapability };
 
 async function pageProviders(): Promise<PageProvider[]> {
   const flagRules = await getFeatureFlagRulesController();
-  return flagRules ? [{ id: "flag-rules", provider: flagRules }] : [];
+  return flagRules
+    ? [{ id: "flag-rules", provider: flagRules, capability: "PLATFORM_CONFIG" }]
+    : [];
 }
 
-const ACCESS_POLICY_ID = "access-policy";
+/** The access policy plugin's org panel holds the ban controls: `PLATFORM_SECURITY`. */
+export const ACCESS_POLICY_ID = "access-policy";
 
 export async function requirePluginAdmin(
   request: Request,
@@ -36,10 +49,43 @@ export async function requirePluginAdmin(
   });
 }
 
-/** Every listed page of every loaded plugin, for the back-office index. */
-export async function listedAdminPages(): Promise<AdminPageListing[]> {
-  const providers = await pageProviders();
-  return providers.flatMap(({ provider }) => provider.adminPages().filter((page) => page.listed));
+/** Every listed page of every loaded plugin this request's real user may open, for the index. */
+export async function listedAdminPages(
+  request: Request,
+  sessionUser: { id: string; admin: boolean }
+): Promise<AdminPageListing[]> {
+  const listed = await Promise.all(
+    (await pageProviders()).map(async ({ provider, capability }) => {
+      const access = await staffHolds(request, sessionUser, null, capability);
+      return access.level === "none" ? [] : provider.adminPages().filter((page) => page.listed);
+    })
+  );
+  return listed.flat();
+}
+
+/**
+ * The user id a plugin page acts as: the real staff member behind the request, when they are an
+ * admin or hold the page's capability. Anyone else gets a 404, as for a page that doesn't exist.
+ */
+export async function requirePluginPageUser(
+  request: Request,
+  sessionUser: { id: string; admin: boolean },
+  path: string
+): Promise<string> {
+  const found = await providerForPage(path);
+  if (!found) throw new AdminNotFound();
+  const access = await staffAccessForRequest(request, sessionUser, null, found.capability);
+  const realUser = await realStaffUser(request, sessionUser);
+  if (access.level === "none" || !realUser) {
+    logStaffRefusal({
+      userId: sessionUser.id,
+      path: new URL(request.url).pathname,
+      capability: found.capability,
+      reason: access.level === "none" ? access.reason : "not_signed_in",
+    });
+    throw new AdminNotFound();
+  }
+  return realUser.id;
 }
 
 async function providerForPage(path: string): Promise<PageProvider | null> {

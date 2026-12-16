@@ -23,6 +23,8 @@ export type AdminAuditActor = {
   tokenId?: string;
   /** Set when a session user was impersonating another user during the request. */
   impersonatedUserId?: string;
+  /** The staff access grant that allowed the request, when a grant did rather than `User.admin`. */
+  staffGrantId?: string;
 };
 
 export type AdminAuditSourceEndpoint = {

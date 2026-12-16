@@ -71,6 +71,7 @@ import { clickhouseFactory } from "~/services/clickhouse/clickhouseFactoryInstan
 import { logger } from "~/services/logger.server";
 import { getResizableSnapshot } from "~/services/resizablePanel.server";
 import { requireUser } from "~/services/session.server";
+import { canSeeDeletedLogs, hasOrgAdminAccess } from "~/services/staffAccessRoute.server";
 import { rbac } from "~/services/rbac.server";
 import { runAgentPageContext } from "~/components/dashboard-agent/suggested-prompts";
 import { isFinalRunStatus } from "~/v3/taskStatus";
@@ -241,14 +242,17 @@ export const loader = async ({ request, params }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
   // Same rule as the trace-chunk route, so the first chunk and later chunks agree.
   const showDebug =
-    url.searchParams.get("showDebug") === "true" && (user.admin || user.isImpersonating);
+    url.searchParams.get("showDebug") === "true" &&
+    (await hasOrgAdminAccess(request, user, { slug: organizationSlug }));
   const selectedSpanId = url.searchParams.get("span") ?? undefined;
+  const showDeletedLogs = await canSeeDeletedLogs(request, user, { slug: organizationSlug });
 
   const presenter = new RunPresenter();
   const [error, result] = await tryCatch(
     presenter.call({
       userId,
-      showDeletedLogs: user.isImpersonating,
+      showDeletedLogs,
+      organizationSlug,
       projectSlug: projectParam,
       runFriendlyId: runParam,
       environmentSlug: envParam,

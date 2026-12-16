@@ -9,8 +9,9 @@ import { dashboardAction } from "~/services/routeBuilders/dashboardBuilder";
 import { EnvironmentParamSchema } from "~/utils/pathBuilder";
 
 /**
- * Platform admins only, usually while impersonating the customer: turns Agent Vault off for a
- * project with no Vault values. Recorded in the admin audit log under the real admin.
+ * Platform admins, usually while impersonating the customer, or a staff grant holding
+ * `ORG_ADMIN_UI` in the org: turns Agent Vault off for a project with no Vault values. Recorded in
+ * the admin audit log under the real staff member, with the grant that allowed it.
  */
 export const action = withAdminAudit(
   dashboardAction(
@@ -22,7 +23,7 @@ export const action = withAdminAudit(
       if (!context.projectId) {
         throw new Response("Not Found", { status: 404 });
       }
-      if (!(await canDisableProjectVault(request, user))) {
+      if (!(await canDisableProjectVault(request, user, context.organizationId, "act"))) {
         throw new Response("Forbidden", { status: 403 });
       }
       const result = await disableProjectVault(context.projectId);

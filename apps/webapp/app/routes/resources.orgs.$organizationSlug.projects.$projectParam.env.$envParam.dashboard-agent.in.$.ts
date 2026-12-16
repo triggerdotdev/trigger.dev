@@ -112,7 +112,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     !(await canAccessDashboardAgent({
       userId: user.id,
       isAdmin: user.admin,
-      isImpersonating: user.isImpersonating,
+      session: { request, user, organization: { slug: organizationSlug } },
     }))
   ) {
     return json({ error: "Not found" }, { status: 404 });

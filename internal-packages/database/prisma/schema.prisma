@@ -26,6 +26,7 @@ model User {
   name        String?
   avatarUrl   String?
 
+  // Partial index "User_admin_idx" (WHERE "admin" = true) is defined in SQL: Prisma does not support partial indexes.
   admin Boolean @default(false)
 
   /// Preferences for the dashboard

@@ -74,6 +74,7 @@ export const action = async ({ request, params }: ActionFunctionArgs) => {
       where: {
         slug: projectParam,
         organization: {
+          slug: organizationSlug,
           members: {
             some: {
               userId,
