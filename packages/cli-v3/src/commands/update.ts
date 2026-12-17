@@ -12,7 +12,7 @@ import type { z } from "zod";
 import { CommonCommandOptions, OutroCommandError, wrapCommandAction } from "../cli/common.js";
 import { isAgent } from "../utilities/agent.js";
 import { chalkError, prettyError, prettyWarning } from "../utilities/cliOutput.js";
-import { removeFile, writeJSONFilePreserveOrder } from "../utilities/fileSystem.js";
+import { readFile, removeFile, writeJSONFilePreserveOrder } from "../utilities/fileSystem.js";
 import { printStandloneInitialBanner, updateCheck } from "../utilities/initialBanner.js";
 import { logger } from "../utilities/logger.js";
 import { spinner } from "../utilities/windows.js";
@@ -271,7 +271,14 @@ Set them to ${cliVersion} in package.json and reinstall, or run the CLI version 
 
   // Backup package.json
   const packageJsonBackupPath = `${packageJsonPath}.bak`;
-  await writeJSONFilePreserveOrder(packageJsonBackupPath, readonlyPackageJson, true);
+  const packageJsonContents = await readFile(packageJsonPath);
+  const hasTrailingNewline = packageJsonContents.endsWith("\n");
+  await writeJSONFilePreserveOrder(
+    packageJsonBackupPath,
+    readonlyPackageJson,
+    true,
+    hasTrailingNewline
+  );
 
   const exitHandler = async (sig: any) => {
     log.warn(
@@ -285,10 +292,15 @@ Set them to ${cliVersion} in package.json and reinstall, or run the CLI version 
 
   // Update package.json
   mutatePackageJsonWithUpdatedPackages(packageJson, mismatches, cliVersion);
-  await writeJSONFilePreserveOrder(packageJsonPath, packageJson, true);
+  await writeJSONFilePreserveOrder(packageJsonPath, packageJson, true, hasTrailingNewline);
 
   async function revertPackageJsonChanges() {
-    await writeJSONFilePreserveOrder(packageJsonPath, readonlyPackageJson, true);
+    await writeJSONFilePreserveOrder(
+      packageJsonPath,
+      readonlyPackageJson,
+      true,
+      hasTrailingNewline
+    );
     await removeFile(packageJsonBackupPath);
   }
 
