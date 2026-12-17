@@ -1,4 +1,5 @@
 import { runBufferDetails } from "./ApiRetrieveRunPresenter.server";
+import { parseSessionStreamEntityId } from "./sessionStreamEntityId";
 import { readExternalDeploymentIdAnnotation } from "@internal/run-engine";
 import {
   type MachinePreset,
@@ -984,12 +985,9 @@ export class SpanPresenter extends BasePresenter {
           return { ...data, entity: null };
         }
 
-        const parts = span.entity.id.split(":");
-        const io = parts.at(-1);
-        const channel = parts.at(-2) ?? "";
-        const sessionId = parts.at(-3);
+        const parsed = parseSessionStreamEntityId(span.entity.id, span.runId);
 
-        if (!sessionId || (io !== "out" && io !== "in")) {
+        if (!parsed) {
           logger.error(`SpanPresenter: Invalid session stream id`, {
             spanId,
             sessionStreamId: span.entity.id,
@@ -1006,9 +1004,9 @@ export class SpanPresenter extends BasePresenter {
           entity: {
             type: "session-stream" as const,
             object: {
-              sessionId,
-              channel: channel.length > 0 ? channel : undefined,
-              io,
+              sessionId: parsed.sessionId,
+              channel: parsed.channel,
+              io: parsed.io,
               metadata,
             },
           },
