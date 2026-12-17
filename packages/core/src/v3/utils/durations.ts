@@ -43,41 +43,39 @@ export function formatDurationMilliseconds(
   milliseconds: number,
   options?: DurationOptions
 ): string {
-  let duration = humanizeDuration(milliseconds, {
+  const isNegative = milliseconds < 0;
+  const absMilliseconds = Math.abs(milliseconds);
+
+  let duration = humanizeDuration(absMilliseconds, {
     units: options?.units
       ? options.units
-      : milliseconds < 1000
+      : absMilliseconds < 1000
         ? belowOneSecondUnits
         : aboveOneSecondUnits,
     maxDecimalPoints: options?.maxDecimalPoints ?? 1,
     largest: options?.maxUnits ?? 2,
   });
 
-  if (!options) {
-    return duration;
+  if (options?.style === "short") {
+    duration = duration.replace(" milliseconds", "ms");
+    duration = duration.replace(" millisecond", "ms");
+    duration = duration.replace(" seconds", "s");
+    duration = duration.replace(" second", "s");
+    duration = duration.replace(" minutes", "m");
+    duration = duration.replace(" minute", "m");
+    duration = duration.replace(" hours", "h");
+    duration = duration.replace(" hour", "h");
+    duration = duration.replace(" days", "d");
+    duration = duration.replace(" day", "d");
+    duration = duration.replace(" weeks", "w");
+    duration = duration.replace(" week", "w");
+    duration = duration.replace(" months", "mo");
+    duration = duration.replace(" month", "mo");
+    duration = duration.replace(" years", "y");
+    duration = duration.replace(" year", "y");
   }
 
-  switch (options.style) {
-    case "short":
-      duration = duration.replace(" milliseconds", "ms");
-      duration = duration.replace(" millisecond", "ms");
-      duration = duration.replace(" seconds", "s");
-      duration = duration.replace(" second", "s");
-      duration = duration.replace(" minutes", "m");
-      duration = duration.replace(" minute", "m");
-      duration = duration.replace(" hours", "h");
-      duration = duration.replace(" hour", "h");
-      duration = duration.replace(" days", "d");
-      duration = duration.replace(" day", "d");
-      duration = duration.replace(" weeks", "w");
-      duration = duration.replace(" week", "w");
-      duration = duration.replace(" months", "mo");
-      duration = duration.replace(" month", "mo");
-      duration = duration.replace(" years", "y");
-      duration = duration.replace(" year", "y");
-  }
-
-  return duration;
+  return isNegative ? `-${duration}` : duration;
 }
 
 export function formatDurationInDays(milliseconds: number): string {
