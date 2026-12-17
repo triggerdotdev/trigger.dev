@@ -137,6 +137,7 @@ export type RunsReplicationServiceOptions = {
   leaderLockRetryIntervalMs?: number;
   ackIntervalSeconds?: number;
   acknowledgeTimeoutMs?: number;
+  inboundIdleTimeoutMs?: number;
   logger?: Logger;
   logLevel?: LogLevel;
   tracer?: Tracer;
@@ -504,6 +505,7 @@ export class RunsReplicationService {
         leaderLockTimeoutMs: options.leaderLockTimeoutMs ?? 30_000,
         leaderLockExtendIntervalMs: options.leaderLockExtendIntervalMs ?? 10_000,
         ackIntervalSeconds: options.ackIntervalSeconds ?? 10,
+        inboundIdleTimeoutMs: options.inboundIdleTimeoutMs ?? 90_000,
         leaderLockAcquireAdditionalTimeMs: options.leaderLockAcquireAdditionalTimeMs ?? 10_000,
         leaderLockRetryIntervalMs: options.leaderLockRetryIntervalMs ?? 500,
         tracer: options.tracer,

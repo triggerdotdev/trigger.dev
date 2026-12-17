@@ -120,6 +120,12 @@ export interface LogicalReplicationClientOptions {
    */
   publicationActions?: Array<"insert" | "update" | "delete" | "truncate">;
 
+  /**
+   * Close and reconnect the replication stream when no inbound WAL frame or
+   * primary keepalive arrives within this many ms. 0 (default) disables the watchdog.
+   */
+  inboundIdleTimeoutMs?: number;
+
   tracer?: Tracer;
 }
 
@@ -185,6 +191,8 @@ export class LogicalReplicationClient {
   private recoveryFailures: number = 0;
   private _intentionalStop: boolean = false;
   private subscribeEpoch: number = 0;
+  private inboundIdleTimeoutMs: number;
+  private inboundIdleTimer: NodeJS.Timeout | null = null;
 
   public get lastLsn(): string {
     return this.lastAcknowledgedLsn ?? "0/00000000";
@@ -211,6 +219,7 @@ export class LogicalReplicationClient {
     this.resubscribeMinDelayMs = options.resubscribeMinDelayMs ?? 1000;
     this.resubscribeMaxDelayMs = options.resubscribeMaxDelayMs ?? 30000;
     this.maxResubscribeAttempts = options.maxResubscribeAttempts ?? 0;
+    this.inboundIdleTimeoutMs = options.inboundIdleTimeoutMs ?? 0;
 
     this.redis = createRedisClient(
       {
@@ -258,6 +267,7 @@ export class LogicalReplicationClient {
         clearInterval(this.ackIntervalTimer);
         this.ackIntervalTimer = null;
       }
+      this.#clearInboundIdleWatchdog();
       // Release leader lock if held
       await this.#releaseLeaderLock();
 
@@ -348,6 +358,8 @@ export class LogicalReplicationClient {
       clearInterval(this.ackIntervalTimer);
       this.ackIntervalTimer = null;
     }
+
+    this.#clearInboundIdleWatchdog();
 
     this.connection?.removeAllListeners();
     this.connection = null;
@@ -612,12 +624,14 @@ export class LogicalReplicationClient {
         this.resubscribeAttempts = 0;
         this.recoveryFailures = 0;
         this.resubscribeGaveUp = false;
+        this.#resetInboundIdleWatchdog(attemptEpoch);
         this.events.emit("start");
       });
 
       this.connection.on(
         "copyData",
         async ({ chunk: buffer }: { length: number; chunk: Buffer; name: string }) => {
+          this.#resetInboundIdleWatchdog(attemptEpoch);
           // pgoutput protocol: 0x77 = XLogData, 0x6b = Primary keepalive
           if (buffer[0] !== 0x77 && buffer[0] !== 0x6b) {
             this.logger.warn("Unknown replication message type", { byte: buffer[0] });
@@ -1371,5 +1385,57 @@ export class LogicalReplicationClient {
         await this.acknowledge(this.lastAcknowledgedLsn);
       }
     }, 1000);
+  }
+
+  #clearInboundIdleWatchdog(): void {
+    if (this.inboundIdleTimer) {
+      clearTimeout(this.inboundIdleTimer);
+      this.inboundIdleTimer = null;
+    }
+  }
+
+  #resetInboundIdleWatchdog(attemptEpoch: number): void {
+    if (
+      this.inboundIdleTimeoutMs <= 0 ||
+      this._isStopped ||
+      this._intentionalStop ||
+      attemptEpoch !== this.subscribeEpoch
+    ) {
+      return;
+    }
+    this.#clearInboundIdleWatchdog();
+    this.inboundIdleTimer = setTimeout(() => {
+      void this.#handleInboundIdleTimeout(attemptEpoch);
+    }, this.inboundIdleTimeoutMs);
+  }
+
+  async #handleInboundIdleTimeout(attemptEpoch: number): Promise<void> {
+    if (this._isStopped || this._intentionalStop || attemptEpoch !== this.subscribeEpoch) {
+      return;
+    }
+
+    // Advance the epoch so the destroyed socket's query rejection does not
+    // double-schedule a resubscribe.
+    this.subscribeEpoch += 1;
+    this.logger.error("Inbound replication stream idle timeout exceeded; reconnecting", {
+      name: this.options.name,
+      slotName: this.options.slotName,
+      publicationName: this.options.publicationName,
+      inboundIdleTimeoutMs: this.inboundIdleTimeoutMs,
+    });
+
+    this.events.emit(
+      "error",
+      new LogicalReplicationClientError(
+        `Inbound replication stream idle for ${this.inboundIdleTimeoutMs}ms`
+      )
+    );
+
+    // @ts-ignore pg does not type the client's connection
+    const socket: { destroy(): void } | undefined = this.client?.connection?.stream;
+    const cleanedUp = this.#cleanupAttempt();
+    socket?.destroy();
+    await cleanedUp;
+    this.#scheduleResubscribe("inbound-idle-timeout");
   }
 }
