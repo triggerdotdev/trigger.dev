@@ -1,3 +1,12 @@
+const UNIT_MS: Record<string, number> = {
+  w: 7 * 24 * 60 * 60 * 1000,
+  d: 24 * 60 * 60 * 1000,
+  hr: 60 * 60 * 1000,
+  h: 60 * 60 * 1000,
+  m: 60 * 1000,
+  s: 1000,
+};
+
 /**
  * Parses a natural language duration string into milliseconds.
  *
@@ -14,13 +23,6 @@ export function parseNaturalLanguageDurationInMs(duration: string): number | und
     return undefined;
   }
 
-  // More flexible regex that captures all units individually regardless of order
-  const weekMatch = duration.match(/(\d+)w/);
-  const dayMatch = duration.match(/(\d+)d/);
-  const hourMatch = duration.match(/(\d+)(?:hr|h)/);
-  const minuteMatch = duration.match(/(\d+)m/);
-  const secondMatch = duration.match(/(\d+)s/);
-
   // Check if the entire string consists only of valid duration units
   const validPattern = /^(\d+(?:w|d|hr|h|m|s))+$/;
   if (!validPattern.test(duration)) {
@@ -28,49 +30,17 @@ export function parseNaturalLanguageDurationInMs(duration: string): number | und
   }
 
   let totalMilliseconds = 0;
-  let hasMatch = false;
 
-  if (weekMatch) {
-    const weeks = Number(weekMatch[1]);
-    if (weeks >= 0) {
-      totalMilliseconds += weeks * 7 * 24 * 60 * 60 * 1000;
-      hasMatch = true;
+  for (const match of duration.matchAll(/(\d+)(w|d|hr|h|m|s)/g)) {
+    const value = Number(match[1]);
+    const unit = match[2];
+    const multiplier = unit ? UNIT_MS[unit] : undefined;
+    if (multiplier !== undefined && value >= 0) {
+      totalMilliseconds += value * multiplier;
     }
   }
 
-  if (dayMatch) {
-    const days = Number(dayMatch[1]);
-    if (days >= 0) {
-      totalMilliseconds += days * 24 * 60 * 60 * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (hourMatch) {
-    const hours = Number(hourMatch[1]);
-    if (hours >= 0) {
-      totalMilliseconds += hours * 60 * 60 * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (minuteMatch) {
-    const minutes = Number(minuteMatch[1]);
-    if (minutes >= 0) {
-      totalMilliseconds += minutes * 60 * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (secondMatch) {
-    const seconds = Number(secondMatch[1]);
-    if (seconds >= 0) {
-      totalMilliseconds += seconds * 1000;
-      hasMatch = true;
-    }
-  }
-
-  return hasMatch ? totalMilliseconds : undefined;
+  return totalMilliseconds;
 }
 
 export function parseNaturalLanguageDuration(duration: string): Date | undefined {
@@ -86,75 +56,9 @@ export function safeParseNaturalLanguageDuration(duration: string): Date | undef
   }
 }
 
-// ... existing code ...
-
 export function parseNaturalLanguageDurationAgo(duration: string): Date | undefined {
-  // Handle Code scanning alert #44 (https://github.com/triggerdotdev/trigger.dev/security/code-scanning/44) by limiting the length of the input string
-  if (duration.length > 100) {
-    return undefined;
-  }
-
-  // More flexible regex that captures all units individually regardless of order
-  const weekMatch = duration.match(/(\d+)w/);
-  const dayMatch = duration.match(/(\d+)d/);
-  const hourMatch = duration.match(/(\d+)(?:hr|h)/);
-  const minuteMatch = duration.match(/(\d+)m/);
-  const secondMatch = duration.match(/(\d+)s/);
-
-  // Check if the entire string consists only of valid duration units
-  const validPattern = /^(\d+(?:w|d|hr|h|m|s))+$/;
-  if (!validPattern.test(duration)) {
-    return undefined;
-  }
-
-  let totalMilliseconds = 0;
-  let hasMatch = false;
-
-  if (weekMatch) {
-    const weeks = Number(weekMatch[1]);
-    if (weeks >= 0) {
-      totalMilliseconds += weeks * 7 * 24 * 60 * 60 * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (dayMatch) {
-    const days = Number(dayMatch[1]);
-    if (days >= 0) {
-      totalMilliseconds += days * 24 * 60 * 60 * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (hourMatch) {
-    const hours = Number(hourMatch[1]);
-    if (hours >= 0) {
-      totalMilliseconds += hours * 60 * 60 * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (minuteMatch) {
-    const minutes = Number(minuteMatch[1]);
-    if (minutes >= 0) {
-      totalMilliseconds += minutes * 60 * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (secondMatch) {
-    const seconds = Number(secondMatch[1]);
-    if (seconds >= 0) {
-      totalMilliseconds += seconds * 1000;
-      hasMatch = true;
-    }
-  }
-
-  if (hasMatch) {
-    return new Date(Date.now() - totalMilliseconds);
-  }
-
-  return undefined;
+  const ms = parseNaturalLanguageDurationInMs(duration);
+  return ms !== undefined ? new Date(Date.now() - ms) : undefined;
 }
 
 export function safeParseNaturalLanguageDurationAgo(duration: string): Date | undefined {
