@@ -1,5 +1,6 @@
 import {
   parseNaturalLanguageDuration,
+  parseNaturalLanguageDurationInMs,
   safeParseNaturalLanguageDuration,
   parseNaturalLanguageDurationAgo,
   safeParseNaturalLanguageDurationAgo,
@@ -83,6 +84,16 @@ describe("parseNaturalLanguageDuration", () => {
     it("handles large numbers", () => {
       const result = parseNaturalLanguageDuration("100d");
       expect(result).toEqual(new Date("2024-04-10T12:00:00.000Z"));
+    });
+
+    it("sums repeated duration units", () => {
+      expect(parseNaturalLanguageDurationInMs("30s30s")).toBe(60_000);
+      expect(parseNaturalLanguageDurationInMs("1h1h")).toBe(7_200_000);
+      expect(parseNaturalLanguageDurationInMs("1hr1h")).toBe(7_200_000);
+      expect(parseNaturalLanguageDurationInMs("1h30m15s15s")).toBe(5_430_000);
+      expect(parseNaturalLanguageDuration("30s30s")).toEqual(
+        new Date("2024-01-01T12:01:00.000Z")
+      );
     });
   });
 
@@ -226,6 +237,15 @@ describe("parseNaturalLanguageDurationAgo", () => {
     it("handles large numbers in the past", () => {
       const result = parseNaturalLanguageDurationAgo("100d");
       expect(result).toEqual(new Date("2023-09-23T12:00:00.000Z"));
+    });
+
+    it("sums repeated duration units in the past", () => {
+      expect(parseNaturalLanguageDurationAgo("30s30s")).toEqual(
+        new Date("2024-01-01T11:59:00.000Z")
+      );
+      expect(parseNaturalLanguageDurationAgo("1hr1h")).toEqual(
+        new Date("2024-01-01T10:00:00.000Z")
+      );
     });
   });
 
