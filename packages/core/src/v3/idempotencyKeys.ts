@@ -95,7 +95,7 @@ export async function makeIdempotencyKey(
     return;
   }
 
-  if (isIdempotencyKey(idempotencyKey)) {
+  if (isIdempotencyKey(idempotencyKey) && getIdempotencyKeyOptions(idempotencyKey) !== undefined) {
     return idempotencyKey;
   }
 
