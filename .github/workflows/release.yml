@@ -5,6 +5,7 @@ on:
     types: [closed]
     branches:
       - main
+      - "release/**"
   workflow_dispatch:
     inputs:
       type:
@@ -38,7 +39,8 @@ jobs:
       github.repository == 'triggerdotdev/trigger.dev' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.merged == true &&
-      github.event.pull_request.head.ref == 'changeset-release/main'
+      github.event.pull_request.head.ref == format('changeset-release/{0}', github.base_ref) &&
+      github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Show release summary
         env:
@@ -58,7 +60,7 @@ jobs:
       github.repository == 'triggerdotdev/trigger.dev' &&
       (
         (github.event_name == 'workflow_dispatch' && github.event.inputs.type == 'release') ||
-        (github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.head.ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository)
+        (github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.head.ref == format('changeset-release/{0}', github.base_ref) && github.event.pull_request.head.repo.full_name == github.repository)
       )
     outputs:
       published: ${{ steps.changesets.outputs.published }}
