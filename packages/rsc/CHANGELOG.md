@@ -1,5 +1,12 @@
 # @trigger.dev/rsc
 
+## 4.9.10
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@trigger.dev/core@4.9.10`
+
 ## 4.9.9
 
 ### Patch Changes

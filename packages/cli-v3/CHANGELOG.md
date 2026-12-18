@@ -1,5 +1,15 @@
 # trigger.dev
 
+## 4.9.10
+
+### Patch Changes
+
+- Tasks deployed with `node-26` now use Node.js 26.15.1, which fixes a [critical vulnerability in JSON.parse()](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability). Update the CLI and redeploy your tasks to pick up the fix. ([`5e7b092d7e73b71e7c85595f0ce42935724daa18`](https://github.com/triggerdotdev/trigger.dev/commit/5e7b092d7e73b71e7c85595f0ce42935724daa18))
+- Updated dependencies:
+  - `@trigger.dev/build@4.9.10`
+  - `@trigger.dev/core@4.9.10`
+  - `@trigger.dev/schema-to-json@4.9.10`
+
 ## 4.9.9
 
 ### Patch Changes
