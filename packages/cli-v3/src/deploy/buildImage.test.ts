@@ -51,8 +51,8 @@ const images: Array<[BuildRuntime, string, string]> = [
   ],
   [
     "node-26",
-    "triggerdotdev/node:26-bookworm@sha256:864bf50b33c0c540597e2103e880041d35918721618f7f177f22502f84fed47d",
-    "triggerdotdev/node:26-bookworm-build@sha256:8a824fe09b8a235d3867cc182d4383f0dc332014f20a3a5416f0795fd8f088fc",
+    "triggerdotdev/node:26-bookworm@sha256:cd5768c05afdc5fd437d39df5458679b05ee855144b1e590c8d69c19b0328f8c",
+    "triggerdotdev/node:26-bookworm-build@sha256:5340ef78f66683f66bb54145aff8edcb579352a1f2e33f6d0de80623e944d852",
   ],
   [
     "bun",

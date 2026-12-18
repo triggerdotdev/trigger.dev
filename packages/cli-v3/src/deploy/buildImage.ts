@@ -961,7 +961,7 @@ export const BASE_IMAGE: Record<BuildRuntime, string> = {
   "node-24":
     "triggerdotdev/node:24-bookworm@sha256:1f6a2ef17aa800d3aefdfffef610c9b06e3e5a40cb4f57a2ebf882ad7923d47e",
   "node-26":
-    "triggerdotdev/node:26-bookworm@sha256:864bf50b33c0c540597e2103e880041d35918721618f7f177f22502f84fed47d",
+    "triggerdotdev/node:26-bookworm@sha256:cd5768c05afdc5fd437d39df5458679b05ee855144b1e590c8d69c19b0328f8c",
 };
 
 export const BUILD_IMAGE: Record<BuildRuntime, string> = {
@@ -975,7 +975,7 @@ export const BUILD_IMAGE: Record<BuildRuntime, string> = {
   "node-24":
     "triggerdotdev/node:24-bookworm-build@sha256:f3c568e5fb5b2099b4c40c413505c201fa29b02cc88441b5a8c85b840fe50d5f",
   "node-26":
-    "triggerdotdev/node:26-bookworm-build@sha256:8a824fe09b8a235d3867cc182d4383f0dc332014f20a3a5416f0795fd8f088fc",
+    "triggerdotdev/node:26-bookworm-build@sha256:5340ef78f66683f66bb54145aff8edcb579352a1f2e33f6d0de80623e944d852",
 };
 
 // Preinstalled in the published base images; must match base-images/images.json
