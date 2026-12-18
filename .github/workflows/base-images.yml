@@ -80,15 +80,13 @@ jobs:
           # Future snapshots resolve to "latest" and break mtime normalization
           [ "$EPOCH" -le "$(date -u +%s)" ] || { echo "debian_snapshot is in the future: $SNAPSHOT"; exit 1; }
 
-          # Pull requests and branch dispatches build without pushing
-          if [ "$EVENT_NAME" = "pull_request" ] || [ "$REF" != "refs/heads/main" ]; then
-            PUSH=false
-          else
+          PUSH=false
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF" = "refs/heads/release/4.9.10" ]; then
             PUSH=true
           fi
 
           {
-            echo "images=$(jq -c '.images' base-images/images.json)"
+            echo "images=$(jq -c '.images | map(select(.repo == "node" and .tag == "26-bookworm"))' base-images/images.json)"
             echo "packages=$PACKAGES"
             echo "build_packages=$BUILD_PACKAGES"
             echo "suite=$SUITE"
@@ -174,7 +172,6 @@ jobs:
           # The dated tag is immutable and keeps every published digest
           # tag-referenced forever; shipped CLI releases pin these digests
           tags: |
-            triggerdotdev/${{ matrix.image.repo }}:${{ matrix.image.tag }}
             triggerdotdev/${{ matrix.image.repo }}:${{ matrix.image.tag }}-${{ needs.setup.outputs.publish_id }}
           build-args: |
             BASE_IMAGE=${{ matrix.image.base }}
@@ -201,7 +198,6 @@ jobs:
           provenance: false
           outputs: type=image,push=true,rewrite-timestamp=true
           tags: |
-            triggerdotdev/${{ matrix.image.repo }}:${{ matrix.image.tag }}-build
             triggerdotdev/${{ matrix.image.repo }}:${{ matrix.image.tag }}-build-${{ needs.setup.outputs.publish_id }}
           build-args: |
             BASE_IMAGE=${{ matrix.image.base }}
