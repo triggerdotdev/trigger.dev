@@ -573,13 +573,15 @@ export class CursorPagePromise<TItemSchema extends AnyZodSchema>
   #fetchPage(
     params: Omit<CursorPageParams, "limit">
   ): Promise<CursorPage<inferZodSchemaOutput<TItemSchema>>> {
-    return zodfetchCursorPage(
-      this.schema,
-      this.url,
-      { ...this.params, ...params },
-      this.requestInit,
-      this.options
-    );
+    // Switching direction must drop the cursor from the previous page: the API
+    // rejects requests that carry both page[after] and page[before].
+    const nextParams: FetchCursorPageParams = { ...this.params, ...params };
+    if (params.before) {
+      nextParams.after = undefined;
+    } else if (params.after) {
+      nextParams.before = undefined;
+    }
+    return zodfetchCursorPage(this.schema, this.url, nextParams, this.requestInit, this.options);
   }
 
   /**
