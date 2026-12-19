@@ -62,6 +62,7 @@ import { traceContext } from "../trace-context-api.js";
 import { getEnvVar } from "../utils/getEnv.js";
 import { getMachineId } from "./machineId.js";
 import { UserSpanProcessorWrapper } from "./userSpanProcessor.js";
+import { UserLogProcessorWrapper } from "./userLogProcessor.js";
 import { startDiskIoMetrics } from "./diskIoMetrics.js";
 import { startFilesystemMetrics } from "./filesystemMetrics.js";
 import { startNodejsRuntimeMetrics } from "./nodejsRuntimeMetrics.js";
@@ -90,6 +91,7 @@ export type TracingSDKConfig = {
   exporters?: SpanExporter[];
   spanProcessors?: SpanProcessor[];
   logExporters?: LogRecordExporter[];
+  logProcessors?: LogRecordProcessor[];
   metricExporters?: PushMetricExporter[];
   metricReaders?: MetricReader[];
   diagLogLevel?: TracingDiagnosticLogLevel;
@@ -250,7 +252,13 @@ export class TracingSDK {
           })
         );
 
-    const logProcessors: Array<LogRecordProcessor> = [
+    // User processors run first so they can redact a record before the internal
+    // /v1/logs exporter (and any external log exporters) see it, mirroring spanProcessors.
+    const logProcessors: Array<LogRecordProcessor> = (config.logProcessors ?? []).map(
+      (processor) => new UserLogProcessorWrapper(processor)
+    );
+
+    logProcessors.push(
       new TaskContextLogProcessor(
         getEnvVar("TRIGGER_OTEL_BATCH_PROCESSING_ENABLED") === "1"
           ? new BatchLogRecordProcessor(logExporter, {
@@ -266,8 +274,8 @@ export class TracingSDK {
               maxQueueSize: parseInt(getEnvVar("TRIGGER_OTEL_LOG_MAX_QUEUE_SIZE") ?? "512"),
             })
           : new SimpleLogRecordProcessor(logExporter)
-      ),
-    ];
+      )
+    );
 
     for (const externalLogExporter of config.logExporters ?? []) {
       logProcessors.push(
