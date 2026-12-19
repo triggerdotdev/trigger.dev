@@ -1,7 +1,7 @@
 import { withAdminApi } from "~/services/adminApi.server";
 import { type ActionFunctionArgs, type LoaderFunctionArgs, json } from "@remix-run/server-runtime";
 import { z } from "zod";
-import { prisma } from "~/db.server";
+import { $transaction, prisma } from "~/db.server";
 import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 
 async function handleLoader({ request, params }: LoaderFunctionArgs) {
@@ -113,7 +113,7 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
   }
 
   // Update model + tiers atomically
-  const updated = await prisma.$transaction(async (tx) => {
+  const updated = await $transaction(prisma, "updateLlmModel", async (tx) => {
     await tx.llmModel.update({
       where: { id: modelId },
       data: {
@@ -160,6 +160,9 @@ async function handleAction({ request, params }: ActionFunctionArgs) {
       },
     });
   });
+  if (updated === undefined) {
+    throw new Error("updateLlmModel: transaction did not complete");
+  }
 
   return json({ model: updated });
 }

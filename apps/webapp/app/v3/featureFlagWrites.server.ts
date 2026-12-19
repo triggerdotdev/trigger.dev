@@ -1,6 +1,6 @@
 import type { FeatureFlagChange } from "@trigger.dev/plugins";
 import type { Prisma, PrismaClient, PrismaTransactionClient } from "@trigger.dev/database";
-import { boundedIn, type PrismaClientOrTransaction } from "~/db.server";
+import { $transaction, boundedIn, type PrismaClientOrTransaction } from "~/db.server";
 import { logger } from "~/services/logger.server";
 import { type FeatureFlagKey, FeatureFlagCatalog, isPlainFlagObject } from "~/v3/featureFlags";
 import { currentFeatureFlagRulesController } from "~/v3/featureFlagRules.server";
@@ -120,7 +120,7 @@ export async function updateOrganizationFlags<T>(
   writer: FlagWriter,
   compute: OrganizationFlagsCompute<T>
 ): Promise<{ result: T; organization?: { slug: string; featureFlags: unknown } } | null> {
-  const outcome = await client.$transaction(async (tx) => {
+  const outcome = await $transaction(client, "updateOrganizationFlags", async (tx) => {
     const rows = await tx.$queryRaw<{ featureFlags: unknown }[]>`
       SELECT "featureFlags" FROM "Organization" WHERE "id" = ${organizationId} FOR UPDATE`;
     if (rows.length === 0) return null;
@@ -140,6 +140,9 @@ export async function updateOrganizationFlags<T>(
       changes: overrideChanges(organizationId, stored, organization.featureFlags),
     };
   });
+  if (outcome === undefined) {
+    throw new Error("updateOrganizationFlags: transaction did not complete");
+  }
   if (!outcome) return null;
 
   await reportFlagChanges(outcome.changes, writer);
