@@ -364,6 +364,37 @@ describe("flattenAttributes", () => {
     expect(Date.now() - start).toBeLessThan(1000);
   });
 
+  it("emits every copy of a shared sparse array under a cap", () => {
+    // The numeric probe walks all 1,800 slots to find the one value; a
+    // re-expansion must be charged for the populated keys, not the
+    // holes, or later copies are dropped long before the cap.
+    const sparse: unknown[] = [];
+    sparse[1799] = "x";
+    const result = flattenAttributes(
+      { refs: Array(11).fill({ sparse }) },
+      undefined,
+      1024
+    );
+    expect(Object.keys(result)).toHaveLength(11);
+    expect(result["refs.[10].sparse.[1799]"]).toBe("x");
+  });
+
+  it("does not replay hole probes for a shared all-hole array", () => {
+    // After the first probe falls back to key enumeration, repeats go
+    // straight to enumeration instead of probing 2,048 holes each time
+    // for a one-unit charge.
+    const values: unknown[] = new Array(50_000_000);
+    const start = Date.now();
+    expect(
+      flattenAttributes(
+        { refs: Array(9000).fill({ values }), status: "failed" },
+        undefined,
+        1024
+      )
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
   it("marks a self-containing array circular at the reference", () => {
     const self: unknown[] = [1];
     self.push(self);

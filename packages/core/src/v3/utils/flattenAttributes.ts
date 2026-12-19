@@ -51,6 +51,12 @@ class AttributeFlattener {
   // such as undefined values), so a re-expansion is charged its entry
   // count, looked up here in O(1) instead of recounting the entries.
   private entryCounts: WeakMap<object, number> = new WeakMap();
+  // Arrays whose bounded numeric probe turned out to be mostly holes (it
+  // either fell back to key enumeration or walked the whole array to find
+  // far fewer populated indices than slots probed). Re-expanding one goes
+  // straight to key enumeration, charged by key count, instead of
+  // replaying — or being charged for — the hole probes.
+  private sparseArrays: WeakSet<object> = new WeakSet();
   private attributeCounter: number = 0;
   private traversalCounter: number = 0;
   private result: Attributes = {};
@@ -389,7 +395,11 @@ class AttributeFlattener {
         ? Number.POSITIVE_INFINITY
         : this.maxAttributeCount - this.attributeCounter;
     let scanned = 0;
-    if (Number.isFinite(remaining) && value.length > remaining) {
+    if (
+      Number.isFinite(remaining) &&
+      value.length > remaining &&
+      !this.sparseArrays.has(value)
+    ) {
       const scanLimit = Math.min(value.length, remaining + MAX_ARRAY_HOLES);
       while (scanned < scanLimit && this.canAddMoreAttributes()) {
         if (scanned in value) {
@@ -397,12 +407,32 @@ class AttributeFlattener {
         }
         scanned++;
       }
-      if (!this.canAddMoreAttributes() || scanned >= value.length) {
-        // The cap is full (or the array ended): a re-expansion can scan
-        // no more than this, since the remaining budget only shrinks.
+      if (!this.canAddMoreAttributes()) {
+        // The cap is full: a re-expansion can scan no more than this,
+        // since the remaining budget only shrinks.
         this.entryCounts.set(value, scanned);
         return;
       }
+      if (scanned >= value.length) {
+        // The probe walked the whole array without filling the cap. If
+        // key enumeration would have been cheaper, the array is mostly
+        // holes: remember that, and charge re-expansions by key count
+        // instead of by the slots probed, so aliasing it does not drop
+        // later copies of its few populated fields.
+        const keys = Reflect.ownKeys(value);
+        if (keys.length < scanned) {
+          this.sparseArrays.add(value);
+          this.entryCounts.set(value, keys.length);
+        } else {
+          this.entryCounts.set(value, scanned);
+        }
+        return;
+      }
+      // The probe hit its bound without filling the cap, so it fell back
+      // to enumeration below. Remember that: a re-expansion goes straight
+      // to enumeration (charged by key count) instead of replaying the
+      // uncharged hole probes every time.
+      this.sparseArrays.add(value);
     }
     const keys = Reflect.ownKeys(value);
     this.entryCounts.set(value, keys.length);
