@@ -259,6 +259,7 @@ async function doBootstrap() {
       exporters: config.telemetry?.exporters ?? [],
       spanProcessors: config.telemetry?.spanProcessors ?? [],
       logExporters: config.telemetry?.logExporters ?? [],
+      logProcessors: config.telemetry?.logProcessors ?? [],
       metricExporters: config.telemetry?.metricExporters ?? [],
       metricReaders: config.telemetry?.metricReaders ?? [],
       diagLogLevel: (env.TRIGGER_OTEL_LOG_LEVEL as TracingDiagnosticLogLevel) ?? "none",
