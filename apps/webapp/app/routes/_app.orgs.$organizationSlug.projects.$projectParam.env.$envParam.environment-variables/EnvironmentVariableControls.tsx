@@ -756,6 +756,11 @@ export function InlineValueEditor({
               event.stopPropagation();
               onDone();
             }
+            // Enter saves, as it did in the single-line input; Shift+Enter adds a line.
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (!isSaving) save();
+            }
           }}
         />
         <Button type="submit" variant="primary/small" disabled={isSaving}>

@@ -1051,16 +1051,27 @@ function VariableField({
                 autoComplete="off"
               />
             ) : (
-              <Input
-                id={`${formId}-${baseFieldName}.value`}
-                name={`${baseFieldName}.value`}
-                type="password"
-                placeholder="Not set"
-                value={value.value}
-                onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
-                autoFocus={focus === "value"}
-                autoComplete="off"
-              />
+              <>
+                {/* The masked display is unnamed: a password input strips line
+                    breaks, so the raw value is what submits. */}
+                <input type="hidden" name={`${baseFieldName}.value`} value={value.value} />
+                <Input
+                  id={`${formId}-${baseFieldName}.value`}
+                  type="password"
+                  placeholder="Not set"
+                  value={value.value}
+                  onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
+                  onPaste={(e) => {
+                    const text = e.clipboardData.getData("text");
+                    if (/[\r\n]/.test(text)) {
+                      e.preventDefault();
+                      onChange({ ...value, value: text });
+                    }
+                  }}
+                  autoFocus={focus === "value"}
+                  autoComplete="off"
+                />
+              </>
             )}
             <FormError id={fields.value.errorId}>{fields.value.errors}</FormError>
           </div>
