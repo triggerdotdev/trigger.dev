@@ -23,7 +23,10 @@ export function flattenAttributes(
 }
 
 class AttributeFlattener {
-  private seen: WeakSet<object> = new WeakSet();
+  // Objects on the current ancestor chain. An object reached again through a
+  // sibling branch is shared, not circular, so it is removed once its branch
+  // has been flattened.
+  private ancestors: WeakSet<object> = new WeakSet();
   private attributeCounter: number = 0;
   private result: Attributes = {};
 
@@ -190,17 +193,28 @@ class AttributeFlattener {
       return;
     }
 
-    // Check for circular reference
-    if (obj !== null && typeof obj === "object" && this.seen.has(obj)) {
+    if (typeof obj !== "object") {
+      // bigint / symbol values have no enumerable entries to flatten.
+      return;
+    }
+
+    // Check for circular reference: only an object that is its own ancestor
+    // is circular. The same object referenced from two sibling branches is
+    // shared and must be flattened under both prefixes.
+    if (this.ancestors.has(obj)) {
       this.addAttribute(prefix || "", CIRCULAR_REFERENCE_SENTINEL);
       return;
     }
 
-    // Add object to seen set
-    if (obj !== null && typeof obj === "object") {
-      this.seen.add(obj);
+    this.ancestors.add(obj);
+    try {
+      this.#flattenEntries(obj, prefix, depth);
+    } finally {
+      this.ancestors.delete(obj);
     }
+  }
 
+  #flattenEntries(obj: object, prefix: string | undefined, depth: number) {
     for (const [key, value] of Object.entries(obj)) {
       if (!this.canAddMoreAttributes()) {
         break;
