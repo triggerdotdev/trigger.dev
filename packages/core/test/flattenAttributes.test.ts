@@ -227,6 +227,17 @@ describe("flattenAttributes", () => {
     });
   });
 
+  it("bounds traversal of repeatedly aliased empty branches", () => {
+    let shared: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i++) {
+      shared = { a: shared, b: shared };
+    }
+
+    const start = Date.now();
+    expect(flattenAttributes({ shared })).toEqual({});
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
   it("respects maxAttributeCount limit", () => {
     const obj = {
       a: 1,
