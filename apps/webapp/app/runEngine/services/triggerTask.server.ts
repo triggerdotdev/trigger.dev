@@ -21,7 +21,7 @@ import {
   resolveShard,
   RunId,
   serializeTraceparent,
-  stringifyDuration,
+  normalizeTtl,
 } from "@trigger.dev/core/v3/isomorphic";
 import {
   type PrismaClientOrTransaction,
@@ -546,19 +546,26 @@ export class RunEngineTriggerTaskService {
 
           // Resolve TTL with precedence: per-trigger > task-level > dev default
           let ttl: string | undefined;
-          // `ttl: 0` opts this trigger out of the task and config TTL. The engine then skips
-          // its default TTL too, so only the maximum applies.
+          // `ttl: 0` opts this trigger out of the task and config TTL, and so does a zero
+          // duration string such as `"0s"`. The engine then skips its default TTL too, so
+          // only the maximum applies.
           let skipDefaultTtl = false;
 
           if (body.options?.ttl !== undefined) {
-            ttl =
-              typeof body.options.ttl === "number"
-                ? stringifyDuration(body.options.ttl)
-                : body.options.ttl;
+            ttl = normalizeTtl(body.options.ttl);
             skipDefaultTtl = ttl === undefined;
           } else if (taskTtl === TASK_TTL_OPT_OUT) {
             // The task set `ttl: 0` (only stored outside dev), so only the maximum applies.
             skipDefaultTtl = true;
+          } else if (taskTtl && normalizeTtl(taskTtl) === undefined) {
+            // A zero duration string such as `"0s"` stored by older versions. Outside dev it
+            // opts out like `ttl: 0`; in dev, zero TTLs use the 10m dev default (matching
+            // newly registered dev tasks, which store null), so route it there.
+            if (environment.type === "DEVELOPMENT") {
+              ttl = "10m";
+            } else {
+              skipDefaultTtl = true;
+            }
           } else {
             ttl = taskTtl ?? (environment.type === "DEVELOPMENT" ? "10m" : undefined);
           }

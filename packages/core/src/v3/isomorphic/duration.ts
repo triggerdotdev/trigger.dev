@@ -165,6 +165,24 @@ export function safeParseNaturalLanguageDurationAgo(duration: string): Date | un
   }
 }
 
+/** A zero TTL in any form: `0`, `"0"`, or a duration string such as `"0s"` / `"0m"`. */
+const ZERO_TTL_PATTERN = /^0+$|^(?:0+(?:w|d|hr|h|m|s))+$/;
+
+/**
+ * Normalizes a TTL to a duration string, or `undefined` when the TTL is zero.
+ *
+ * `ttl: 0` opts out of the TTL, so a zero written as a duration string
+ * (`"0s"`, `"0m"`, ...) must mean the same thing instead of expiring the
+ * run immediately.
+ */
+export function normalizeTtl(ttl: string | number): string | undefined {
+  if (typeof ttl === "number") {
+    return stringifyDuration(ttl);
+  }
+
+  return ZERO_TTL_PATTERN.test(ttl) ? undefined : ttl;
+}
+
 export function stringifyDuration(seconds: number): string | undefined {
   if (seconds <= 0) {
     return;
