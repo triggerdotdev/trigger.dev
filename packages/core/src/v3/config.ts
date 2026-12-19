@@ -12,7 +12,7 @@ import type {
 } from "./index.js";
 import type { LogLevel } from "./logger/taskLogger.js";
 import type { MachinePresetName } from "./schemas/common.js";
-import type { LogRecordExporter } from "@opentelemetry/sdk-logs";
+import type { LogRecordExporter, LogRecordProcessor } from "@opentelemetry/sdk-logs";
 import type { Resource } from "@opentelemetry/resources";
 
 export type CompatibilityFlag = "run_engine_v2";
@@ -153,6 +153,18 @@ export type TriggerConfig = {
      * @see https://trigger.dev/docs/config/config-file#exporters
      */
     logExporters?: Array<LogRecordExporter>;
+
+    /**
+     * Log processors that run before any log record is exported, to Trigger.dev or to your own
+     * `logExporters`. Use them to redact or drop log content before it reaches the run logs,
+     * mirroring `spanProcessors` for spans.
+     *
+     * Redact in `onEmit`, where the record is still writable (for example with
+     * `logRecord.setAttribute(...)` or by rewriting `logRecord.body`). Run context attributes
+     * Trigger.dev adds are applied after your processor runs, and errors it throws are reported
+     * instead of failing the run.
+     */
+    logProcessors?: Array<LogRecordProcessor>;
 
     /**
      * Metric exporters to use for OpenTelemetry. This is useful if you want to export metrics to external services.
