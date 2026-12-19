@@ -1,6 +1,9 @@
 import type { ActionFunctionArgs } from "@remix-run/server-runtime";
 import { json } from "@remix-run/server-runtime";
-import { ImportEnvironmentVariablesRequestBody } from "@trigger.dev/core/v3";
+import {
+  EnvironmentVariableName,
+  ImportEnvironmentVariablesRequestBody,
+} from "@trigger.dev/core/v3";
 import { parse } from "dotenv";
 import { z } from "zod";
 import { prisma } from "~/db.server";
@@ -219,6 +222,23 @@ async function parseImportBody(request: Request): Promise<ImportEnvironmentVaria
       const buffer = await file.arrayBuffer();
 
       const variables = parse(Buffer.from(buffer));
+
+      // The JSON body is checked by ImportEnvironmentVariablesRequestBody;
+      // apply the same name rule to names parsed from an uploaded file
+      // (dotenv allows e.g. "MY-KEY" and "A.B").
+      const invalidNames = Object.keys(variables).filter(
+        (name) => !EnvironmentVariableName.safeParse(name).success
+      );
+      if (invalidNames.length > 0) {
+        throw json(
+          {
+            error: `Invalid environment variable name(s): ${invalidNames.join(
+              ", "
+            )}. Keys can only use alphanumeric characters and underscores`,
+          },
+          { status: 400 }
+        );
+      }
 
       return { variables, override };
     } else {
