@@ -353,27 +353,72 @@ class AttributeFlattener {
         } else {
           this.seen.add(value);
         }
-        // Visit populated indices only (Object.keys yields integer indices
-        // in ascending order): walking every index up to `length` would
-        // scan each hole of a sparse array, which emits nothing.
-        const indices = Object.keys(value).filter(
-          (k) => /^(0|[1-9]\d*)$/.test(k) && Number(k) < value.length
-        );
-        this.entryCounts.set(value, indices.length);
         this.ancestors.add(value);
         try {
-          for (const i of indices) {
-            if (!this.canAddMoreAttributes()) {
-              break;
-            }
-            this.#processValue(value[Number(i)], `${newPrefix}.[${i}]`, depth);
-          }
+          this.#flattenArray(value, newPrefix, depth);
         } finally {
           this.ancestors.delete(value);
         }
       } else {
         this.#processValue(value, newPrefix, depth);
       }
+    }
+  }
+
+  // Flatten an inline (nested) array. Two scans are possible, and each is
+  // charged to entryCounts by the number of keys it actually scans, so a
+  // re-expansion is bounded by the same traversal budget:
+  //
+  // - When an attribute cap is set and the array is longer than the
+  //   remaining budget, walk indices numerically first, bounded to the
+  //   remaining budget plus a margin for holes/undefined values. A dense
+  //   array fills the cap near the front and stops there instead of
+  //   materializing every key only to discard almost all of them. The
+  //   numeric walk also reads own non-enumerable (and inherited) indices,
+  //   as the original index loop did.
+  // - If that bounded walk does not fill the cap (sparse array, or a long
+  //   run of holes/undefined at the front), enumerate the populated
+  //   indices of the unvisited suffix via Reflect.ownKeys, which includes
+  //   own non-enumerable indices without scanning holes. The charge is
+  //   the full ownKeys count: named (non-index) properties are scanned by
+  //   the enumeration too, so aliasing an array carrying many of them is
+  //   bounded instead of costing one unit per re-scan.
+  #flattenArray(value: unknown[], prefix: string, depth: number) {
+    const remaining =
+      this.maxAttributeCount === undefined
+        ? Number.POSITIVE_INFINITY
+        : this.maxAttributeCount - this.attributeCounter;
+    let scanned = 0;
+    if (Number.isFinite(remaining) && value.length > remaining) {
+      const scanLimit = Math.min(value.length, remaining + MAX_ARRAY_HOLES);
+      while (scanned < scanLimit && this.canAddMoreAttributes()) {
+        if (scanned in value) {
+          this.#processValue(value[scanned], `${prefix}.[${scanned}]`, depth);
+        }
+        scanned++;
+      }
+      if (!this.canAddMoreAttributes() || scanned >= value.length) {
+        // The cap is full (or the array ended): a re-expansion can scan
+        // no more than this, since the remaining budget only shrinks.
+        this.entryCounts.set(value, scanned);
+        return;
+      }
+    }
+    const keys = Reflect.ownKeys(value);
+    this.entryCounts.set(value, keys.length);
+    for (const key of keys) {
+      if (!this.canAddMoreAttributes()) {
+        break;
+      }
+      if (
+        typeof key !== "string" ||
+        !/^(0|[1-9]\d*)$/.test(key) ||
+        Number(key) < scanned ||
+        Number(key) >= value.length
+      ) {
+        continue;
+      }
+      this.#processValue(value[Number(key)], `${prefix}.[${key}]`, depth);
     }
   }
 

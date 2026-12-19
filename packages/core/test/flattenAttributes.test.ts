@@ -318,6 +318,52 @@ describe("flattenAttributes", () => {
     expect(Date.now() - start).toBeLessThan(1000);
   });
 
+  it("stops scanning a dense array once the attribute cap is filled", () => {
+    const values = Array.from({ length: 100_000 }, (_, i) => i);
+    const start = Date.now();
+    const result = flattenAttributes({ values, status: "failed" }, undefined, 1024);
+    expect(Object.keys(result)).toHaveLength(1024);
+    expect(result["values.[1023]"]).toBe(1023);
+    expect(Date.now() - start).toBeLessThan(1000);
+
+    // A sparse array under a cap still reaches populated indices beyond
+    // the bounded front scan, and later fields are preserved.
+    const records: unknown[] = [];
+    records[20_000_000] = "x";
+    expect(flattenAttributes({ records, status: "failed" }, undefined, 1024)).toEqual({
+      "records.[20000000]": "x",
+      status: "failed",
+    });
+  });
+
+  it("preserves own non-enumerable indices in nested arrays", () => {
+    const values: unknown[] = [1, 2, 3];
+    Object.defineProperty(values, "1", { value: 2, enumerable: false });
+    expect(flattenAttributes({ values })).toEqual({
+      "values.[0]": 1,
+      "values.[1]": 2,
+      "values.[2]": 3,
+    });
+    // Also when a cap forces the bounded numeric walk.
+    expect(flattenAttributes({ values }, undefined, 2)).toEqual({
+      "values.[0]": 1,
+      "values.[1]": 2,
+    });
+  });
+
+  it("charges re-expansions for named properties scanned on an array", () => {
+    const values: unknown[] = [];
+    for (let i = 0; i < 100_000; i++) {
+      (values as Record<string, unknown>)[`k${i}`] = undefined;
+    }
+    const shared = { values };
+    const start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill(shared), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
   it("marks a self-containing array circular at the reference", () => {
     const self: unknown[] = [1];
     self.push(self);
