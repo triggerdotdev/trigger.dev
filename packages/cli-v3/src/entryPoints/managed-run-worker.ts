@@ -278,6 +278,7 @@ async function doBootstrap() {
       exporters: warmingUp ? [] : (config.telemetry?.exporters ?? []),
       spanProcessors: warmingUp ? [] : (config.telemetry?.spanProcessors ?? []),
       logExporters: warmingUp ? [] : (config.telemetry?.logExporters ?? []),
+      logProcessors: warmingUp ? [] : (config.telemetry?.logProcessors ?? []),
       metricExporters: warmingUp ? [] : (config.telemetry?.metricExporters ?? []),
       metricReaders: warmingUp ? [] : (config.telemetry?.metricReaders ?? []),
       resource: config.telemetry?.resource,
