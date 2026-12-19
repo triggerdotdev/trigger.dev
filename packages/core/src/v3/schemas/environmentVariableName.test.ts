@@ -15,15 +15,12 @@ describe("environment variable name validation", () => {
   );
 
   it.each(["TOKEN", "MY_KEY2", "_PRIVATE", "A1"])("accepts create with valid name %j", (name) => {
-    expect(CreateEnvironmentVariableRequestBody.safeParse({ name, value: "v" }).success).toBe(
-      true
-    );
+    expect(CreateEnvironmentVariableRequestBody.safeParse({ name, value: "v" }).success).toBe(true);
   });
 
   it("rejects import with an invalid variable name", () => {
     expect(
-      ImportEnvironmentVariablesRequestBody.safeParse({ variables: { "TOKEN=abc": "xyz" } })
-        .success
+      ImportEnvironmentVariablesRequestBody.safeParse({ variables: { "TOKEN=abc": "xyz" } }).success
     ).toBe(false);
     expect(
       ImportEnvironmentVariablesRequestBody.safeParse({ variables: { "DB URL": "postgres://x" } })
