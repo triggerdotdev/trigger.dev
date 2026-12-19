@@ -16,7 +16,9 @@ const MAX_ARRAY_HOLES = 1024;
 // exponentially many times without emitting a single attribute. Bound the
 // number of re-expansions of already-seen objects independently of the
 // attribute budget; first visits are linear in the input size and are not
-// counted, so many distinct empty objects cannot hide later fields.
+// counted, so many distinct empty objects cannot hide later fields. The
+// budget is enforced when a re-expansion is entered, not by abandoning
+// container loops, so exhausting it cannot drop later primitive siblings.
 const MAX_TRAVERSAL_VISITS = 100_000;
 
 export function flattenAttributes(
@@ -35,8 +37,15 @@ class AttributeFlattener {
   // sibling branch is shared, not circular, so it is removed once its branch
   // has been flattened.
   private ancestors: WeakSet<object> = new WeakSet();
-  // Every object reached so far; reaching one again is a re-expansion.
+  // Every object actually expanded so far; reaching one again is a
+  // re-expansion.
   private seen: WeakSet<object> = new WeakSet();
+  // Objects only reached beyond the depth limit so far. A depth-rejected
+  // visit is not an expansion, so it must not make the object's first real
+  // (shallower) expansion count as a re-expansion; repeated depth-rejected
+  // visits still count, so aliasing a container full of depth-rejected
+  // objects stays bounded.
+  private depthRejected: WeakSet<object> = new WeakSet();
   private attributeCounter: number = 0;
   private traversalCounter: number = 0;
   private result: Attributes = {};
@@ -75,6 +84,22 @@ class AttributeFlattener {
     if (!this.canAddMoreAttributes()) {
       return;
     }
+    // Check depth limit to prevent stack overflow. Depth-rejected visits
+    // are tracked separately from expansions (see depthRejected above).
+    if (depth > this.maxDepth) {
+      if (obj !== null && (typeof obj === "object" || typeof obj === "function")) {
+        if (this.seen.has(obj) || this.depthRejected.has(obj)) {
+          if (!this.canTraverseMore()) {
+            return;
+          }
+          this.traversalCounter++;
+        } else {
+          this.depthRejected.add(obj);
+        }
+      }
+      return;
+    }
+
     if (obj !== null && (typeof obj === "object" || typeof obj === "function")) {
       if (this.seen.has(obj)) {
         if (!this.canTraverseMore()) {
@@ -84,11 +109,6 @@ class AttributeFlattener {
       } else {
         this.seen.add(obj);
       }
-    }
-
-    // Check depth limit to prevent stack overflow
-    if (depth > this.maxDepth) {
-      return;
     }
 
     // Check if obj is null or undefined
@@ -148,7 +168,7 @@ class AttributeFlattener {
       try {
         let index = 0;
         for (const item of obj) {
-          if (!this.canAddMoreAttributes() || !this.canTraverseMore()) break;
+          if (!this.canAddMoreAttributes()) break;
           this.#processValue(item, `${prefix || "set"}.[${index}]`, depth);
           index++;
         }
@@ -167,7 +187,7 @@ class AttributeFlattener {
       this.ancestors.add(obj);
       try {
         for (const [key, value] of obj) {
-          if (!this.canAddMoreAttributes() || !this.canTraverseMore()) break;
+          if (!this.canAddMoreAttributes()) break;
           // Use the key directly if it's a string, otherwise convert it
           const keyStr = typeof key === "string" ? key : String(key);
           this.#processValue(value, `${prefix || "map"}.${keyStr}`, depth);
@@ -263,15 +283,37 @@ class AttributeFlattener {
 
   #flattenEntries(obj: object, prefix: string | undefined, depth: number) {
     for (const [key, value] of Object.entries(obj)) {
-      if (!this.canAddMoreAttributes() || !this.canTraverseMore()) {
+      if (!this.canAddMoreAttributes()) {
         break;
       }
 
       const newPrefix = `${prefix ? `${prefix}.` : ""}${Array.isArray(obj) ? `[${key}]` : key}`;
 
       if (Array.isArray(value)) {
+        // Arrays are iterated inline rather than through doFlatten, so apply
+        // the same re-expansion accounting here: once the budget is
+        // exhausted, re-scanning an already-seen array cannot emit anything
+        // new and would only amplify work per alias. Later primitive
+        // siblings are still reached because the entries loop continues.
+        if (depth + 1 > this.maxDepth) {
+          if (this.seen.has(value) || this.depthRejected.has(value)) {
+            if (!this.canTraverseMore()) {
+              continue;
+            }
+            this.traversalCounter++;
+          } else {
+            this.depthRejected.add(value);
+          }
+        } else if (this.seen.has(value)) {
+          if (!this.canTraverseMore()) {
+            continue;
+          }
+          this.traversalCounter++;
+        } else {
+          this.seen.add(value);
+        }
         for (let i = 0; i < value.length; i++) {
-          if (!this.canAddMoreAttributes() || !this.canTraverseMore()) {
+          if (!this.canAddMoreAttributes()) {
             break;
           }
           this.#processValue(value[i], `${newPrefix}.[${i}]`, depth);

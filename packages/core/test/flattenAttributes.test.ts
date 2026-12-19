@@ -249,6 +249,31 @@ describe("flattenAttributes", () => {
     ).toEqual({ status: "failed", "summary.code": "MISSING_ID" });
   });
 
+  it("does not charge first shallow expansions for earlier depth-rejected visits", () => {
+    const checks = Array.from({ length: 16_384 }, () => ({}));
+    expect(
+      flattenAttributes({ deep: { checks }, checks, status: "failed" }, undefined, 1024, 1)
+    ).toEqual({ status: "failed" });
+
+    // Repeated aliases of a container holding many depth-rejected objects
+    // stay bounded and still keep later fields.
+    const many = Array.from({ length: 20_000 }, () => ({}));
+    const root: Record<string, unknown> = {};
+    for (let i = 0; i < 50; i++) {
+      root[`k${i}`] = { checks: many };
+    }
+    root["status"] = "failed";
+    const start = Date.now();
+    expect(flattenAttributes(root, undefined, 1024, 1)).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("keeps later primitive fields when the traversal budget is exhausted", () => {
+    const empty = {};
+    const arr = Array.from({ length: 100_002 }, () => empty);
+    expect(flattenAttributes({ arr, status: "failed" })).toEqual({ status: "failed" });
+  });
+
   it("marks self-referencing Maps and Sets as circular", () => {
     const map = new Map<string, unknown>();
     map.set("self", map);
