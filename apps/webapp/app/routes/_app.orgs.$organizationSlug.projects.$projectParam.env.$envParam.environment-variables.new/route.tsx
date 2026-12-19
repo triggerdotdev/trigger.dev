@@ -59,6 +59,7 @@ import { FormButtons } from "~/components/primitives/FormButtons";
 import { FormError } from "~/components/primitives/FormError";
 import { Hint } from "~/components/primitives/Hint";
 import { Input } from "~/components/primitives/Input";
+import { TextArea } from "~/components/primitives/TextArea";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
@@ -1036,16 +1037,31 @@ function VariableField({
         </div>
         <div className={cn("flex items-start gap-1")}>
           <div className="grow space-y-2">
-            <Input
-              id={`${formId}-${baseFieldName}.value`}
-              name={`${baseFieldName}.value`}
-              type={showValue ? "text" : "password"}
-              placeholder="Not set"
-              value={value.value}
-              onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
-              autoFocus={focus === "value"}
-              autoComplete="off"
-            />
+            {/* Revealed values use a textarea: a single-line input drops the line
+                breaks of multi-line values such as PEM keys before submit. */}
+            {showValue ? (
+              <TextArea
+                id={`${formId}-${baseFieldName}.value`}
+                name={`${baseFieldName}.value`}
+                rows={Math.min(12, Math.max(1, value.value.split("\n").length))}
+                placeholder="Not set"
+                value={value.value}
+                onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
+                autoFocus={focus === "value"}
+                autoComplete="off"
+              />
+            ) : (
+              <Input
+                id={`${formId}-${baseFieldName}.value`}
+                name={`${baseFieldName}.value`}
+                type="password"
+                placeholder="Not set"
+                value={value.value}
+                onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
+                autoFocus={focus === "value"}
+                autoComplete="off"
+              />
+            )}
             <FormError id={fields.value.errorId}>{fields.value.errors}</FormError>
           </div>
           {showDeleteButton && (

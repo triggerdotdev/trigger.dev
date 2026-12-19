@@ -34,6 +34,21 @@ describe("Environment variable edit form", () => {
       expect(submission.value.value).toBe("hello");
     }
   });
+
+  test("keeps the line breaks of a multi-line value such as a PEM key", () => {
+    const pem = "-----BEGIN PRIVATE KEY-----\nMIIBexample\n-----END PRIVATE KEY-----";
+    const formData = new FormData();
+    formData.set("id", "var_123");
+    formData.set("environmentId", "env_123");
+    formData.set("value", pem);
+
+    const submission = parseEnvironmentVariableForm(formData, EditEnvironmentVariableValue);
+
+    expect(submission.status).toBe("success");
+    if (submission.status === "success") {
+      expect(submission.value.value).toBe(pem);
+    }
+  });
 });
 
 describe("EnvironmentVariableValue field (shared by create and edit forms)", () => {
