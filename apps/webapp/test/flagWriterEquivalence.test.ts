@@ -22,6 +22,9 @@ vi.mock("~/db.server", () => {
         const value = (db.client as any)[prop];
         return typeof value === "function" ? value.bind(db.client) : value;
       },
+      has(_target, prop) {
+        return prop in (db.client as any);
+      },
     }
   );
   return { prisma: client, $replica: client, boundedIn, $transaction };

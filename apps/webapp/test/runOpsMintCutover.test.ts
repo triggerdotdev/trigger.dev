@@ -40,6 +40,9 @@ vi.mock("~/db.server", async () => {
         const value = (db.client as any)[prop];
         return typeof value === "function" ? value.bind(db.client) : value;
       },
+      has(_target, prop) {
+        return prop in (db.client as any);
+      },
     }
   );
   // The global flags route stamps inside a named transaction.

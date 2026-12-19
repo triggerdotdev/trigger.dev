@@ -9,7 +9,7 @@ vi.setConfig({ testTimeout: 60_000 });
 const db = vi.hoisted(() => ({ client: null as unknown as PrismaClient }));
 
 vi.mock("~/db.server", async () => {
-  const { boundedIn } = await import("@trigger.dev/database");
+  const { boundedIn, $transaction: realTransaction } = await import("@trigger.dev/database");
   // Forwards every access to the current test's client, so module-level singletons built at
   // import time (e.g. the global flags reader) still reach it.
   const client = new Proxy(
@@ -19,9 +19,17 @@ vi.mock("~/db.server", async () => {
         const value = (db.client as any)[prop];
         return typeof value === "function" ? value.bind(db.client) : value;
       },
+      has(_target, prop) {
+        return prop in (db.client as any);
+      },
     }
   );
-  return { prisma: client, $replica: client, boundedIn };
+  const $transaction = (c: any, nameOrFn: any, fnOrOptions?: any, options?: any) => {
+    const fn = typeof nameOrFn === "function" ? nameOrFn : fnOrOptions;
+    const opts = typeof nameOrFn === "function" ? fnOrOptions : options;
+    return realTransaction(c, fn, () => {}, opts);
+  };
+  return { prisma: client, $replica: client, boundedIn, $transaction };
 });
 
 vi.mock("~/services/session.server", () => ({

@@ -16,7 +16,7 @@ vi.mock("~/services/rbac.server", () => ({
 }));
 
 vi.mock("~/db.server", async () => {
-  const { Prisma } = await import("@trigger.dev/database");
+  const { Prisma, $transaction: realTransaction } = await import("@trigger.dev/database");
 
   return {
     Prisma,
@@ -25,6 +25,11 @@ vi.mock("~/db.server", async () => {
         throw new Error("test prisma not set");
       }
       return prismaHolder.client;
+    },
+    $transaction: (client: any, nameOrFn: any, fnOrOptions?: any, options?: any) => {
+      const fn = typeof nameOrFn === "function" ? nameOrFn : fnOrOptions;
+      const opts = typeof nameOrFn === "function" ? fnOrOptions : options;
+      return realTransaction(client, fn, () => {}, opts);
     },
     get $replica() {
       if (!prismaHolder.client) {
