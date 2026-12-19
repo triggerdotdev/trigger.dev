@@ -187,6 +187,46 @@ describe("flattenAttributes", () => {
     });
   });
 
+  it("flattens a shared object under every prefix instead of treating it as circular", () => {
+    const account = { id: "acct_A" };
+
+    const result = flattenAttributes({ billing: account, shipping: account });
+
+    expect(result).toEqual({
+      "billing.id": "acct_A",
+      "shipping.id": "acct_A",
+    });
+    expect(unflattenAttributes(result)).toEqual({
+      billing: { id: "acct_A" },
+      shipping: { id: "acct_A" },
+    });
+  });
+
+  it("flattens shared objects in arrays and diamonds, but still marks true cycles", () => {
+    const shared = { x: 1 };
+    expect(flattenAttributes({ a: [shared], b: [shared, shared] })).toEqual({
+      "a.[0].x": 1,
+      "b.[0].x": 1,
+      "b.[1].x": 1,
+    });
+
+    const leaf = { v: 9 };
+    const mid = { leaf };
+    expect(flattenAttributes({ p: mid, q: { mid } })).toEqual({
+      "p.leaf.v": 9,
+      "q.mid.leaf.v": 9,
+    });
+
+    const node: Record<string, unknown> = { id: 1 };
+    node["parent"] = node;
+    expect(flattenAttributes({ left: node, right: node })).toEqual({
+      "left.id": 1,
+      "left.parent": "$@circular((",
+      "right.id": 1,
+      "right.parent": "$@circular((",
+    });
+  });
+
   it("respects maxAttributeCount limit", () => {
     const obj = {
       a: 1,
