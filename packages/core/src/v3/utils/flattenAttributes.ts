@@ -14,7 +14,9 @@ const MAX_ARRAY_HOLES = 1024;
 // Shared (non-circular) objects are flattened under every prefix, so a graph
 // that aliases the same empty branch many times could otherwise be walked
 // exponentially many times without emitting a single attribute. Bound the
-// total number of node visits independently of the attribute budget.
+// number of re-expansions of already-seen objects independently of the
+// attribute budget; first visits are linear in the input size and are not
+// counted, so many distinct empty objects cannot hide later fields.
 const MAX_TRAVERSAL_VISITS = 100_000;
 
 export function flattenAttributes(
@@ -33,6 +35,8 @@ class AttributeFlattener {
   // sibling branch is shared, not circular, so it is removed once its branch
   // has been flattened.
   private ancestors: WeakSet<object> = new WeakSet();
+  // Every object reached so far; reaching one again is a re-expansion.
+  private seen: WeakSet<object> = new WeakSet();
   private attributeCounter: number = 0;
   private traversalCounter: number = 0;
   private result: Attributes = {};
@@ -68,10 +72,19 @@ class AttributeFlattener {
   }
 
   doFlatten(obj: unknown, prefix?: string, depth: number = 0) {
-    if (!this.canAddMoreAttributes() || !this.canTraverseMore()) {
+    if (!this.canAddMoreAttributes()) {
       return;
     }
-    this.traversalCounter++;
+    if (obj !== null && (typeof obj === "object" || typeof obj === "function")) {
+      if (this.seen.has(obj)) {
+        if (!this.canTraverseMore()) {
+          return;
+        }
+        this.traversalCounter++;
+      } else {
+        this.seen.add(obj);
+      }
+    }
 
     // Check depth limit to prevent stack overflow
     if (depth > this.maxDepth) {
@@ -127,22 +140,40 @@ class AttributeFlattener {
 
     // Handle Set objects
     if (obj instanceof Set) {
-      let index = 0;
-      for (const item of obj) {
-        if (!this.canAddMoreAttributes()) break;
-        this.#processValue(item, `${prefix || "set"}.[${index}]`, depth);
-        index++;
+      if (this.ancestors.has(obj)) {
+        this.addAttribute(prefix || "", CIRCULAR_REFERENCE_SENTINEL);
+        return;
+      }
+      this.ancestors.add(obj);
+      try {
+        let index = 0;
+        for (const item of obj) {
+          if (!this.canAddMoreAttributes() || !this.canTraverseMore()) break;
+          this.#processValue(item, `${prefix || "set"}.[${index}]`, depth);
+          index++;
+        }
+      } finally {
+        this.ancestors.delete(obj);
       }
       return;
     }
 
     // Handle Map objects
     if (obj instanceof Map) {
-      for (const [key, value] of obj) {
-        if (!this.canAddMoreAttributes()) break;
-        // Use the key directly if it's a string, otherwise convert it
-        const keyStr = typeof key === "string" ? key : String(key);
-        this.#processValue(value, `${prefix || "map"}.${keyStr}`, depth);
+      if (this.ancestors.has(obj)) {
+        this.addAttribute(prefix || "", CIRCULAR_REFERENCE_SENTINEL);
+        return;
+      }
+      this.ancestors.add(obj);
+      try {
+        for (const [key, value] of obj) {
+          if (!this.canAddMoreAttributes() || !this.canTraverseMore()) break;
+          // Use the key directly if it's a string, otherwise convert it
+          const keyStr = typeof key === "string" ? key : String(key);
+          this.#processValue(value, `${prefix || "map"}.${keyStr}`, depth);
+        }
+      } finally {
+        this.ancestors.delete(obj);
       }
       return;
     }
@@ -232,7 +263,7 @@ class AttributeFlattener {
 
   #flattenEntries(obj: object, prefix: string | undefined, depth: number) {
     for (const [key, value] of Object.entries(obj)) {
-      if (!this.canAddMoreAttributes()) {
+      if (!this.canAddMoreAttributes() || !this.canTraverseMore()) {
         break;
       }
 
@@ -240,7 +271,7 @@ class AttributeFlattener {
 
       if (Array.isArray(value)) {
         for (let i = 0; i < value.length; i++) {
-          if (!this.canAddMoreAttributes()) {
+          if (!this.canAddMoreAttributes() || !this.canTraverseMore()) {
             break;
           }
           this.#processValue(value[i], `${newPrefix}.[${i}]`, depth);

@@ -238,6 +238,35 @@ describe("flattenAttributes", () => {
     expect(Date.now() - start).toBeLessThan(1000);
   });
 
+  it("does not let many distinct empty objects hide later nested fields", () => {
+    const checks = Array.from({ length: 20_000 }, () => ({}));
+    expect(
+      flattenAttributes(
+        { checks, status: "failed", summary: { code: "MISSING_ID" } },
+        undefined,
+        1024
+      )
+    ).toEqual({ status: "failed", "summary.code": "MISSING_ID" });
+  });
+
+  it("marks self-referencing Maps and Sets as circular", () => {
+    const map = new Map<string, unknown>();
+    map.set("self", map);
+    map.set("x", 1);
+    expect(flattenAttributes({ map })).toEqual({
+      "map.self": "$@circular((",
+      "map.x": 1,
+    });
+
+    const set = new Set<unknown>();
+    set.add(set);
+    set.add(1);
+    expect(flattenAttributes({ set })).toEqual({
+      "set.[0]": "$@circular((",
+      "set.[1]": 1,
+    });
+  });
+
   it("respects maxAttributeCount limit", () => {
     const obj = {
       a: 1,
