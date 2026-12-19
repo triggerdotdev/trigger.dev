@@ -46,6 +46,11 @@ class AttributeFlattener {
   // visits still count, so aliasing a container full of depth-rejected
   // objects stays bounded.
   private depthRejected: WeakSet<object> = new WeakSet();
+  // Entry count of each container as first expanded. Re-expanding a
+  // container redoes per-entry work (including entries that emit nothing,
+  // such as undefined values), so a re-expansion is charged its entry
+  // count, looked up here in O(1) instead of recounting the entries.
+  private entryCounts: WeakMap<object, number> = new WeakMap();
   private attributeCounter: number = 0;
   private traversalCounter: number = 0;
   private result: Attributes = {};
@@ -63,12 +68,29 @@ class AttributeFlattener {
     return this.maxAttributeCount === undefined || this.attributeCounter < this.maxAttributeCount;
   }
 
-  private canTraverseMore(): boolean {
-    const limit =
-      this.maxAttributeCount === undefined
-        ? MAX_TRAVERSAL_VISITS
-        : Math.min(MAX_TRAVERSAL_VISITS, Math.max(1024, this.maxAttributeCount * 16));
-    return this.traversalCounter < limit;
+  private traversalLimit(): number {
+    return this.maxAttributeCount === undefined
+      ? MAX_TRAVERSAL_VISITS
+      : Math.min(MAX_TRAVERSAL_VISITS, Math.max(1024, this.maxAttributeCount * 16));
+  }
+
+  // Charge a re-expansion of an already-seen object against the traversal
+  // budget. The charge is the container's entry count (at least 1), so
+  // repeatedly aliasing a container full of undefined-valued entries is
+  // bounded by the same budget as aliasing empty objects. Returns false
+  // when the budget cannot cover the re-expansion, in which case the
+  // caller skips it and continues with later siblings.
+  private chargeReexpansion(obj: object): boolean {
+    const cached = this.entryCounts.get(obj);
+    const cost = Math.max(
+      1,
+      cached ?? (obj instanceof Map || obj instanceof Set ? obj.size : 1)
+    );
+    if (this.traversalCounter + cost > this.traversalLimit()) {
+      return false;
+    }
+    this.traversalCounter += cost;
+    return true;
   }
 
   private addAttribute(key: string, value: any): boolean {
@@ -89,10 +111,9 @@ class AttributeFlattener {
     if (depth > this.maxDepth) {
       if (obj !== null && (typeof obj === "object" || typeof obj === "function")) {
         if (this.seen.has(obj) || this.depthRejected.has(obj)) {
-          if (!this.canTraverseMore()) {
+          if (!this.chargeReexpansion(obj)) {
             return;
           }
-          this.traversalCounter++;
         } else {
           this.depthRejected.add(obj);
         }
@@ -100,12 +121,23 @@ class AttributeFlattener {
       return;
     }
 
+    // A true ancestor cycle is reported at the reference even when the
+    // traversal budget is already exhausted, so check it before charging
+    // (or rejecting) the re-expansion.
+    if (
+      obj !== null &&
+      (typeof obj === "object" || typeof obj === "function") &&
+      this.ancestors.has(obj)
+    ) {
+      this.addAttribute(prefix || "", CIRCULAR_REFERENCE_SENTINEL);
+      return;
+    }
+
     if (obj !== null && (typeof obj === "object" || typeof obj === "function")) {
       if (this.seen.has(obj)) {
-        if (!this.canTraverseMore()) {
+        if (!this.chargeReexpansion(obj)) {
           return;
         }
-        this.traversalCounter++;
       } else {
         this.seen.add(obj);
       }
@@ -282,7 +314,9 @@ class AttributeFlattener {
   }
 
   #flattenEntries(obj: object, prefix: string | undefined, depth: number) {
-    for (const [key, value] of Object.entries(obj)) {
+    const entries = Object.entries(obj);
+    this.entryCounts.set(obj, entries.length);
+    for (const [key, value] of entries) {
       if (!this.canAddMoreAttributes()) {
         break;
       }
@@ -290,33 +324,52 @@ class AttributeFlattener {
       const newPrefix = `${prefix ? `${prefix}.` : ""}${Array.isArray(obj) ? `[${key}]` : key}`;
 
       if (Array.isArray(value)) {
+        // An array that contains itself is circular at this reference;
+        // report it here instead of expanding one extra level. The array
+        // stays on the ancestor chain while its elements are processed,
+        // and is removed afterwards so a shared sibling array still
+        // expands under both prefixes.
+        if (this.ancestors.has(value)) {
+          this.addAttribute(newPrefix, CIRCULAR_REFERENCE_SENTINEL);
+          continue;
+        }
         // Arrays are iterated inline rather than through doFlatten, so apply
-        // the same re-expansion accounting here: once the budget is
-        // exhausted, re-scanning an already-seen array cannot emit anything
-        // new and would only amplify work per alias. Later primitive
-        // siblings are still reached because the entries loop continues.
+        // the same re-expansion accounting here, charged by populated-entry
+        // count: once the budget cannot cover re-scanning an already-seen
+        // array, skip it and continue, so later primitive siblings are
+        // still reached.
         if (depth + 1 > this.maxDepth) {
           if (this.seen.has(value) || this.depthRejected.has(value)) {
-            if (!this.canTraverseMore()) {
+            if (!this.chargeReexpansion(value)) {
               continue;
             }
-            this.traversalCounter++;
           } else {
             this.depthRejected.add(value);
           }
         } else if (this.seen.has(value)) {
-          if (!this.canTraverseMore()) {
+          if (!this.chargeReexpansion(value)) {
             continue;
           }
-          this.traversalCounter++;
         } else {
           this.seen.add(value);
         }
-        for (let i = 0; i < value.length; i++) {
-          if (!this.canAddMoreAttributes()) {
-            break;
+        // Visit populated indices only (Object.keys yields integer indices
+        // in ascending order): walking every index up to `length` would
+        // scan each hole of a sparse array, which emits nothing.
+        const indices = Object.keys(value).filter(
+          (k) => /^(0|[1-9]\d*)$/.test(k) && Number(k) < value.length
+        );
+        this.entryCounts.set(value, indices.length);
+        this.ancestors.add(value);
+        try {
+          for (const i of indices) {
+            if (!this.canAddMoreAttributes()) {
+              break;
+            }
+            this.#processValue(value[Number(i)], `${newPrefix}.[${i}]`, depth);
           }
-          this.#processValue(value[i], `${newPrefix}.[${i}]`, depth);
+        } finally {
+          this.ancestors.delete(value);
         }
       } else {
         this.#processValue(value, newPrefix, depth);

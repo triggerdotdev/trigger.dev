@@ -274,6 +274,90 @@ describe("flattenAttributes", () => {
     expect(flattenAttributes({ arr, status: "failed" })).toEqual({ status: "failed" });
   });
 
+  it("charges repeated container work, not only container entries", () => {
+    // Each repeated container below holds 100k undefined-valued entries
+    // that emit nothing; re-expanding it must count against the traversal
+    // budget instead of redoing 100k iterations per alias.
+    const values = Array(100_000).fill(undefined);
+    const sharedArray = { values };
+    let start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill(sharedArray), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+
+    const big: Record<string, unknown> = {};
+    for (let i = 0; i < 100_000; i++) {
+      big[`k${i}`] = undefined;
+    }
+    start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill({ big }), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+
+    const map = new Map<string, unknown>();
+    for (let i = 0; i < 100_000; i++) {
+      map.set(`k${i}`, undefined);
+    }
+    start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill({ map }), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("does not scan the holes of a sparse array", () => {
+    const records: unknown[] = [];
+    records[20_000_000] = "x";
+    const start = Date.now();
+    expect(flattenAttributes({ records, status: "failed" })).toEqual({
+      "records.[20000000]": "x",
+      status: "failed",
+    });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("marks a self-containing array circular at the reference", () => {
+    const self: unknown[] = [1];
+    self.push(self);
+    expect(flattenAttributes({ x: self })).toEqual({
+      "x.[0]": 1,
+      "x.[1]": "$@circular((",
+    });
+
+    // A shared, non-cyclic array still expands under both prefixes.
+    const shared = [1, 2];
+    expect(flattenAttributes({ p: shared, q: shared })).toEqual({
+      "p.[0]": 1,
+      "p.[1]": 2,
+      "q.[0]": 1,
+      "q.[1]": 2,
+    });
+  });
+
+  it("still marks cycles after the traversal budget is exhausted", () => {
+    const empty = {};
+    const node: { self?: unknown } = {};
+    node.self = node;
+    expect(flattenAttributes({ arr: Array(100_002).fill(empty), node })).toEqual({
+      "node.self": "$@circular((",
+    });
+  });
+
+  it("emits fields on the first shallow expansion after depth-rejected visits", () => {
+    const checks = Array.from({ length: 16_384 }, (_, i) => ({ id: i }));
+    const result = flattenAttributes(
+      { deep: { checks }, checks, status: "failed" },
+      undefined,
+      20_000,
+      1
+    );
+    expect(result["status"]).toBe("failed");
+    expect(result["checks.[16383].id"]).toBe(16_383);
+    expect(Object.keys(result)).toHaveLength(16_385);
+  });
+
   it("marks self-referencing Maps and Sets as circular", () => {
     const map = new Map<string, unknown>();
     map.set("self", map);
