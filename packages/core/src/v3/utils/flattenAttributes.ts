@@ -11,6 +11,12 @@ const PROTOTYPE_POLLUTION_KEY = "__proto__";
 
 const MAX_ARRAY_HOLES = 1024;
 
+// Shared (non-circular) objects are flattened under every prefix, so a graph
+// that aliases the same empty branch many times could otherwise be walked
+// exponentially many times without emitting a single attribute. Bound the
+// total number of node visits independently of the attribute budget.
+const MAX_TRAVERSAL_VISITS = 100_000;
+
 export function flattenAttributes(
   obj: unknown,
   prefix?: string,
@@ -28,6 +34,7 @@ class AttributeFlattener {
   // has been flattened.
   private ancestors: WeakSet<object> = new WeakSet();
   private attributeCounter: number = 0;
+  private traversalCounter: number = 0;
   private result: Attributes = {};
 
   constructor(
@@ -43,6 +50,14 @@ class AttributeFlattener {
     return this.maxAttributeCount === undefined || this.attributeCounter < this.maxAttributeCount;
   }
 
+  private canTraverseMore(): boolean {
+    const limit =
+      this.maxAttributeCount === undefined
+        ? MAX_TRAVERSAL_VISITS
+        : Math.min(MAX_TRAVERSAL_VISITS, Math.max(1024, this.maxAttributeCount * 16));
+    return this.traversalCounter < limit;
+  }
+
   private addAttribute(key: string, value: any): boolean {
     if (!this.canAddMoreAttributes()) {
       return false;
@@ -53,9 +68,10 @@ class AttributeFlattener {
   }
 
   doFlatten(obj: unknown, prefix?: string, depth: number = 0) {
-    if (!this.canAddMoreAttributes()) {
+    if (!this.canAddMoreAttributes() || !this.canTraverseMore()) {
       return;
     }
+    this.traversalCounter++;
 
     // Check depth limit to prevent stack overflow
     if (depth > this.maxDepth) {
