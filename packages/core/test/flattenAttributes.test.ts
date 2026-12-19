@@ -187,6 +187,272 @@ describe("flattenAttributes", () => {
     });
   });
 
+  it("flattens a shared object under every prefix instead of treating it as circular", () => {
+    const account = { id: "acct_A" };
+
+    const result = flattenAttributes({ billing: account, shipping: account });
+
+    expect(result).toEqual({
+      "billing.id": "acct_A",
+      "shipping.id": "acct_A",
+    });
+    expect(unflattenAttributes(result)).toEqual({
+      billing: { id: "acct_A" },
+      shipping: { id: "acct_A" },
+    });
+  });
+
+  it("flattens shared objects in arrays and diamonds, but still marks true cycles", () => {
+    const shared = { x: 1 };
+    expect(flattenAttributes({ a: [shared], b: [shared, shared] })).toEqual({
+      "a.[0].x": 1,
+      "b.[0].x": 1,
+      "b.[1].x": 1,
+    });
+
+    const leaf = { v: 9 };
+    const mid = { leaf };
+    expect(flattenAttributes({ p: mid, q: { mid } })).toEqual({
+      "p.leaf.v": 9,
+      "q.mid.leaf.v": 9,
+    });
+
+    const node: Record<string, unknown> = { id: 1 };
+    node["parent"] = node;
+    expect(flattenAttributes({ left: node, right: node })).toEqual({
+      "left.id": 1,
+      "left.parent": "$@circular((",
+      "right.id": 1,
+      "right.parent": "$@circular((",
+    });
+  });
+
+  it("bounds traversal of repeatedly aliased empty branches", () => {
+    let shared: Record<string, unknown> = {};
+    for (let i = 0; i < 30; i++) {
+      shared = { a: shared, b: shared };
+    }
+
+    const start = Date.now();
+    expect(flattenAttributes({ shared })).toEqual({});
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("does not let many distinct empty objects hide later nested fields", () => {
+    const checks = Array.from({ length: 20_000 }, () => ({}));
+    expect(
+      flattenAttributes(
+        { checks, status: "failed", summary: { code: "MISSING_ID" } },
+        undefined,
+        1024
+      )
+    ).toEqual({ status: "failed", "summary.code": "MISSING_ID" });
+  });
+
+  it("does not charge first shallow expansions for earlier depth-rejected visits", () => {
+    const checks = Array.from({ length: 16_384 }, () => ({}));
+    expect(
+      flattenAttributes({ deep: { checks }, checks, status: "failed" }, undefined, 1024, 1)
+    ).toEqual({ status: "failed" });
+
+    // Repeated aliases of a container holding many depth-rejected objects
+    // stay bounded and still keep later fields.
+    const many = Array.from({ length: 20_000 }, () => ({}));
+    const root: Record<string, unknown> = {};
+    for (let i = 0; i < 50; i++) {
+      root[`k${i}`] = { checks: many };
+    }
+    root["status"] = "failed";
+    const start = Date.now();
+    expect(flattenAttributes(root, undefined, 1024, 1)).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("keeps later primitive fields when the traversal budget is exhausted", () => {
+    const empty = {};
+    const arr = Array.from({ length: 100_002 }, () => empty);
+    expect(flattenAttributes({ arr, status: "failed" })).toEqual({ status: "failed" });
+  });
+
+  it("charges repeated container work, not only container entries", () => {
+    // Each repeated container below holds 100k undefined-valued entries
+    // that emit nothing; re-expanding it must count against the traversal
+    // budget instead of redoing 100k iterations per alias.
+    const values = Array(100_000).fill(undefined);
+    const sharedArray = { values };
+    let start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill(sharedArray), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+
+    const big: Record<string, unknown> = {};
+    for (let i = 0; i < 100_000; i++) {
+      big[`k${i}`] = undefined;
+    }
+    start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill({ big }), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+
+    const map = new Map<string, unknown>();
+    for (let i = 0; i < 100_000; i++) {
+      map.set(`k${i}`, undefined);
+    }
+    start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill({ map }), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("does not scan the holes of a sparse array", () => {
+    const records: unknown[] = [];
+    records[20_000_000] = "x";
+    const start = Date.now();
+    expect(flattenAttributes({ records, status: "failed" })).toEqual({
+      "records.[20000000]": "x",
+      status: "failed",
+    });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("stops scanning a dense array once the attribute cap is filled", () => {
+    const values = Array.from({ length: 100_000 }, (_, i) => i);
+    const start = Date.now();
+    const result = flattenAttributes({ values, status: "failed" }, undefined, 1024);
+    expect(Object.keys(result)).toHaveLength(1024);
+    expect(result["values.[1023]"]).toBe(1023);
+    expect(Date.now() - start).toBeLessThan(1000);
+
+    // A sparse array under a cap still reaches populated indices beyond
+    // the bounded front scan, and later fields are preserved.
+    const records: unknown[] = [];
+    records[20_000_000] = "x";
+    expect(flattenAttributes({ records, status: "failed" }, undefined, 1024)).toEqual({
+      "records.[20000000]": "x",
+      status: "failed",
+    });
+  });
+
+  it("preserves own non-enumerable indices in nested arrays", () => {
+    const values: unknown[] = [1, 2, 3];
+    Object.defineProperty(values, "1", { value: 2, enumerable: false });
+    expect(flattenAttributes({ values })).toEqual({
+      "values.[0]": 1,
+      "values.[1]": 2,
+      "values.[2]": 3,
+    });
+    // Also when a cap forces the bounded numeric walk.
+    expect(flattenAttributes({ values }, undefined, 2)).toEqual({
+      "values.[0]": 1,
+      "values.[1]": 2,
+    });
+  });
+
+  it("charges re-expansions for named properties scanned on an array", () => {
+    const values: unknown[] = [];
+    for (let i = 0; i < 100_000; i++) {
+      (values as Record<string, unknown>)[`k${i}`] = undefined;
+    }
+    const shared = { values };
+    const start = Date.now();
+    expect(
+      flattenAttributes({ refs: Array(1000).fill(shared), status: "failed" }, undefined, 1024)
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("emits every copy of a shared sparse array under a cap", () => {
+    // The numeric probe walks all 1,800 slots to find the one value; a
+    // re-expansion must be charged for the populated keys, not the
+    // holes, or later copies are dropped long before the cap.
+    const sparse: unknown[] = [];
+    sparse[1799] = "x";
+    const result = flattenAttributes(
+      { refs: Array(11).fill({ sparse }) },
+      undefined,
+      1024
+    );
+    expect(Object.keys(result)).toHaveLength(11);
+    expect(result["refs.[10].sparse.[1799]"]).toBe("x");
+  });
+
+  it("does not replay hole probes for a shared all-hole array", () => {
+    // After the first probe falls back to key enumeration, repeats go
+    // straight to enumeration instead of probing 2,048 holes each time
+    // for a one-unit charge.
+    const values: unknown[] = new Array(50_000_000);
+    const start = Date.now();
+    expect(
+      flattenAttributes(
+        { refs: Array(9000).fill({ values }), status: "failed" },
+        undefined,
+        1024
+      )
+    ).toEqual({ status: "failed" });
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
+
+  it("marks a self-containing array circular at the reference", () => {
+    const self: unknown[] = [1];
+    self.push(self);
+    expect(flattenAttributes({ x: self })).toEqual({
+      "x.[0]": 1,
+      "x.[1]": "$@circular((",
+    });
+
+    // A shared, non-cyclic array still expands under both prefixes.
+    const shared = [1, 2];
+    expect(flattenAttributes({ p: shared, q: shared })).toEqual({
+      "p.[0]": 1,
+      "p.[1]": 2,
+      "q.[0]": 1,
+      "q.[1]": 2,
+    });
+  });
+
+  it("still marks cycles after the traversal budget is exhausted", () => {
+    const empty = {};
+    const node: { self?: unknown } = {};
+    node.self = node;
+    expect(flattenAttributes({ arr: Array(100_002).fill(empty), node })).toEqual({
+      "node.self": "$@circular((",
+    });
+  });
+
+  it("emits fields on the first shallow expansion after depth-rejected visits", () => {
+    const checks = Array.from({ length: 16_384 }, (_, i) => ({ id: i }));
+    const result = flattenAttributes(
+      { deep: { checks }, checks, status: "failed" },
+      undefined,
+      20_000,
+      1
+    );
+    expect(result["status"]).toBe("failed");
+    expect(result["checks.[16383].id"]).toBe(16_383);
+    expect(Object.keys(result)).toHaveLength(16_385);
+  });
+
+  it("marks self-referencing Maps and Sets as circular", () => {
+    const map = new Map<string, unknown>();
+    map.set("self", map);
+    map.set("x", 1);
+    expect(flattenAttributes({ map })).toEqual({
+      "map.self": "$@circular((",
+      "map.x": 1,
+    });
+
+    const set = new Set<unknown>();
+    set.add(set);
+    set.add(1);
+    expect(flattenAttributes({ set })).toEqual({
+      "set.[0]": "$@circular((",
+      "set.[1]": 1,
+    });
+  });
+
   it("respects maxAttributeCount limit", () => {
     const obj = {
       a: 1,
