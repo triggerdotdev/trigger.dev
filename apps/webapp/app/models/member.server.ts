@@ -5,7 +5,7 @@ import type {
   Project,
 } from "@trigger.dev/database";
 import { z } from "zod";
-import { Prisma as PrismaNamespace, type Prisma, prisma } from "~/db.server";
+import { $transaction, Prisma as PrismaNamespace, type Prisma, prisma } from "~/db.server";
 import {
   createDevelopmentEnvironmentForMember,
   findMemberDevelopmentEnvironments,
@@ -848,7 +848,7 @@ export async function declineInvite({
   user: { id: string; email: string };
   inviteId: string;
 }) {
-  return await prisma.$transaction(async (tx) => {
+  const result = await $transaction(prisma, "declineInvite", async (tx) => {
     //1. delete invite
     const invite = await tx.orgMemberInvite.findFirst({ where: { id: inviteId } });
     if (!invite || !inviteEmailMatches(invite.email, user.email)) {
@@ -874,6 +874,10 @@ export async function declineInvite({
 
     return { remainingInvites, organization: declinedInvite.organization };
   });
+  if (!result) {
+    throw new Error("declineInvite: transaction did not complete");
+  }
+  return result;
 }
 
 export async function resendInvite({ inviteId, userId }: { inviteId: string; userId: string }) {

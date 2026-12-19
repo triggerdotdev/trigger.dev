@@ -1,7 +1,7 @@
 import { withAdminApi } from "~/services/adminApi.server";
 import { type ActionFunctionArgs, type LoaderFunctionArgs, json } from "@remix-run/server-runtime";
 import { z } from "zod";
-import { prisma } from "~/db.server";
+import { $transaction, prisma } from "~/db.server";
 import { requireAdminApiRequest } from "~/services/personalAccessToken.server";
 import { generateFriendlyId } from "~/v3/friendlyIdentifiers";
 
@@ -109,7 +109,7 @@ async function handleAction({ request }: ActionFunctionArgs) {
   }
 
   // Create model + tiers atomically
-  const created = await prisma.$transaction(async (tx) => {
+  const created = await $transaction(prisma, "createLlmModel", async (tx) => {
     const model = await tx.llmModel.create({
       data: {
         friendlyId: generateFriendlyId("llm_model"),
@@ -153,6 +153,9 @@ async function handleAction({ request }: ActionFunctionArgs) {
       },
     });
   });
+  if (created === undefined) {
+    throw new Error("createLlmModel: transaction did not complete");
+  }
 
   return json({ model: created }, { status: 201 });
 }

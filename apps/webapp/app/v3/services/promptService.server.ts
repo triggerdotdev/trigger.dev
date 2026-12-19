@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { prisma } from "~/db.server";
+import { $transaction, prisma } from "~/db.server";
 import { BaseService, ServiceValidationError } from "./baseService.server";
 import { normalizePromptOverrideSource } from "./promptOverrideSource";
 
@@ -24,7 +24,7 @@ export class PromptService extends BaseService {
       );
     }
 
-    await prisma.$transaction(async (tx) => {
+    await $transaction(prisma, "promoteVersion", async (tx) => {
       await tx.$executeRaw`
         UPDATE "prompt_versions"
         SET "labels" = array_remove("labels", 'current')
@@ -50,7 +50,7 @@ export class PromptService extends BaseService {
   ) {
     const contentHash = createHash("sha256").update(data.textContent).digest("hex").slice(0, 16);
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await $transaction(prisma, "createOverride", async (tx) => {
       const latest = await tx.promptVersion.findFirst({
         where: { promptId },
         orderBy: { version: "desc" },
@@ -83,6 +83,9 @@ export class PromptService extends BaseService {
 
       return { version: nextVersion };
     });
+    if (!result) {
+      throw new Error("createOverride: transaction did not complete");
+    }
 
     return result;
   }
@@ -142,7 +145,7 @@ export class PromptService extends BaseService {
       );
     }
 
-    await prisma.$transaction(async (tx) => {
+    await $transaction(prisma, "reactivateOverride", async (tx) => {
       await tx.$executeRaw`
         UPDATE "prompt_versions"
         SET "labels" = array_remove("labels", 'override')
