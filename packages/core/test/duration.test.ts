@@ -3,6 +3,7 @@ import {
   safeParseNaturalLanguageDuration,
   parseNaturalLanguageDurationAgo,
   safeParseNaturalLanguageDurationAgo,
+  normalizeTtl,
   stringifyDuration,
 } from "../src/v3/isomorphic/duration.js";
 
@@ -319,6 +320,28 @@ describe("stringifyDuration", () => {
 
   it("handles complex durations", () => {
     expect(stringifyDuration(694861)).toBe("1w1d1h1m1s");
+  });
+});
+
+describe("normalizeTtl", () => {
+  it("returns undefined for a numeric zero or negative TTL", () => {
+    expect(normalizeTtl(0)).toBeUndefined();
+    expect(normalizeTtl(-1)).toBeUndefined();
+  });
+
+  it("returns undefined for zero duration strings, like ttl: 0", () => {
+    expect(normalizeTtl("0")).toBeUndefined();
+    expect(normalizeTtl("0s")).toBeUndefined();
+    expect(normalizeTtl("0m")).toBeUndefined();
+    expect(normalizeTtl("0h0m0s")).toBeUndefined();
+    expect(normalizeTtl("00s")).toBeUndefined();
+  });
+
+  it("keeps non-zero TTLs", () => {
+    expect(normalizeTtl(30)).toBe("30s");
+    expect(normalizeTtl(3600)).toBe("1h");
+    expect(normalizeTtl("1h")).toBe("1h");
+    expect(normalizeTtl("0m30s")).toBe("0m30s");
   });
 });
 

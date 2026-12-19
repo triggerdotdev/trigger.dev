@@ -1194,7 +1194,12 @@ describe("worker task TTL", () => {
     });
     const metadata = {
       contentHash: "ttl-task-content",
-      tasks: [task("opted-out", 0), task("no-ttl"), task("hour", 3600)],
+      tasks: [
+        task("opted-out", 0),
+        task("opted-out-string", "0s"),
+        task("no-ttl"),
+        task("hour", 3600),
+      ],
       queues: [],
     } as unknown as BackgroundWorkerMetadata;
 
@@ -1212,6 +1217,7 @@ describe("worker task TTL", () => {
       { slug: "hour", ttl: "1h" },
       { slug: "no-ttl", ttl: null },
       { slug: "opted-out", ttl: TASK_TTL_OPT_OUT },
+      { slug: "opted-out-string", ttl: TASK_TTL_OPT_OUT },
     ]);
   });
 
@@ -1220,6 +1226,7 @@ describe("worker task TTL", () => {
       { slug: "hour", ttl: "1h" },
       { slug: "no-ttl", ttl: null },
       { slug: "opted-out", ttl: null },
+      { slug: "opted-out-string", ttl: null },
     ]);
   });
 });

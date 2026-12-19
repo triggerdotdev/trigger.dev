@@ -23,7 +23,7 @@ import {
   BackgroundWorkerId,
   WebhookEndpointId,
   isWebhookEndpointFriendlyId,
-  stringifyDuration,
+  normalizeTtl,
 } from "@trigger.dev/core/v3/isomorphic";
 import { randomBytes } from "node:crypto";
 import type {
@@ -684,15 +684,14 @@ async function createWorkerTask(
               ? ("BUFFERED" as const)
               : ("STANDARD" as const);
 
-    // Outside dev, `ttl: 0` is stored as "0", not null, so triggers can tell an opt-out from no
-    // TTL. Dev keeps null: its runs get the 10m dev TTL either way, and older webapps would read
-    // "0" as an explicit TTL.
+    // Outside dev, a zero TTL (`ttl: 0`, or a zero duration string such as `"0s"`) is stored
+    // as "0", not null, so triggers can tell an opt-out from no TTL. Dev keeps null: its runs
+    // get the 10m dev TTL either way, and older webapps would read "0" as an explicit TTL.
     resolvedTtl =
-      task.ttl === 0 && environment.type !== "DEVELOPMENT"
-        ? TASK_TTL_OPT_OUT
-        : typeof task.ttl === "number"
-          ? (stringifyDuration(task.ttl) ?? null)
-          : (task.ttl ?? null);
+      task.ttl === undefined
+        ? null
+        : (normalizeTtl(task.ttl) ??
+          (environment.type !== "DEVELOPMENT" ? TASK_TTL_OPT_OUT : null));
 
     validateSandboxTask(task, environment);
     const executionPolicy = task.sandbox ? sandboxExecutionPolicy(task.sandbox) : undefined;

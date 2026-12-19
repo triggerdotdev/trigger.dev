@@ -112,6 +112,9 @@ describe("RunEngineTriggerTaskService TTL resolution", () => {
 
       expect(await trigger()).toBe("7d");
       expect(await trigger({ ttl: 0 })).toBe("14d");
+      expect(await trigger({ ttl: "0" })).toBe("14d");
+      expect(await trigger({ ttl: "0s" })).toBe("14d");
+      expect(await trigger({ ttl: "0m" })).toBe("14d");
       expect(await trigger({ ttl: "10d" })).toBe("10d");
     }
   );
@@ -120,6 +123,16 @@ describe("RunEngineTriggerTaskService TTL resolution", () => {
     "a task deployed with ttl: 0 gets the maximum",
     async ({ prisma, redisOptions }) => {
       const trigger = await setupTrigger(prisma, redisOptions, "PRODUCTION", TASK_TTL_OPT_OUT);
+
+      expect(await trigger()).toBe("14d");
+      expect(await trigger({ ttl: "1h" })).toBe("1h");
+    }
+  );
+
+  containerTest(
+    "a task stored with a zero duration string TTL gets the maximum",
+    async ({ prisma, redisOptions }) => {
+      const trigger = await setupTrigger(prisma, redisOptions, "PRODUCTION", "0s");
 
       expect(await trigger()).toBe("14d");
       expect(await trigger({ ttl: "1h" })).toBe("1h");
