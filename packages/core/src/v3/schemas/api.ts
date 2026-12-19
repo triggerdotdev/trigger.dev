@@ -1864,8 +1864,15 @@ export const EnvironmentVariableAvailability = z.object({
 
 export type EnvironmentVariableAvailability = z.infer<typeof EnvironmentVariableAvailability>;
 
+// Same rule the dashboard enforces (EnvironmentVariableKey in the webapp):
+// a name containing "=" or whitespace would be split/mangled when the
+// variables are passed to a run, so reject it at the API boundary.
+export const EnvironmentVariableName = z
+  .string()
+  .regex(/^\w+$/, "Keys can only use alphanumeric characters and underscores");
+
 export const CreateEnvironmentVariableRequestBody = z.object({
-  name: z.string(),
+  name: EnvironmentVariableName,
   value: z.string(),
   // When omitted, the variable defaults to non-secret (the DB default is false).
   isSecret: z.boolean().optional(),
@@ -1886,8 +1893,8 @@ export type UpdateEnvironmentVariableRequestBody = z.infer<
 >;
 
 export const ImportEnvironmentVariablesRequestBody = z.object({
-  variables: z.record(z.string(), z.string()),
-  parentVariables: z.record(z.string(), z.string()).optional(),
+  variables: z.record(EnvironmentVariableName, z.string()),
+  parentVariables: z.record(EnvironmentVariableName, z.string()).optional(),
   override: z.boolean().optional(),
   // When omitted, variables default to non-secret (the DB default is false).
   isSecret: z.boolean().optional(),
