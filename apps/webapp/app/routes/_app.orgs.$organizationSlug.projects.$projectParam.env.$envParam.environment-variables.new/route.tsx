@@ -1060,8 +1060,10 @@ function VariableField({
                 value={value.value}
                 onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
                 onPaste={(e) => {
-                  const text = e.clipboardData.getData("text");
-                  if (!/[\r\n]/.test(text)) return;
+                  // Lone CRs (old Mac line endings) become LF, so the value switches
+                  // to the textarea and keeps its line breaks.
+                  const text = e.clipboardData.getData("text").replace(/\r\n?/g, "\n");
+                  if (!text.includes("\n")) return;
                   // Insert at the selection, then the field switches to the textarea.
                   e.preventDefault();
                   const el = e.currentTarget;
