@@ -33,6 +33,12 @@ export function isValidGitBranchName(branch: string): boolean {
   if (branch.includes("..")) return false;
   if (branch.includes("@{")) return false;
   if (branch.endsWith(".lock")) return false;
+  if (branch.endsWith(".")) return false;
+
+  for (const component of branch.split("/")) {
+    if (component.startsWith(".")) return false;
+    if (component.endsWith(".lock")) return false;
+  }
 
   return true;
 }
