@@ -1,4 +1,4 @@
-import { getFormProps, getInputProps, useForm } from "@conform-to/react";
+import { getFormProps, getInputProps, getTextareaProps, useForm } from "@conform-to/react";
 import {
   LockClosedIcon,
   MinusCircleIcon,
@@ -28,7 +28,7 @@ import {
 import { Fieldset } from "~/components/primitives/Fieldset";
 import { FormButtons } from "~/components/primitives/FormButtons";
 import { FormError } from "~/components/primitives/FormError";
-import { Input } from "~/components/primitives/Input";
+import { TextArea } from "~/components/primitives/TextArea";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
@@ -360,7 +360,7 @@ export function EditEnvironmentVariablePanel({
   const valueUntouched = !emptyValueSelected && draftValue === opened.value;
   // Only the setting changed: saved without writing a value, which a secret's empty field would.
   const action = settingChanged && valueUntouched ? "set-availability" : "edit";
-  const valueInputRef = useRef<HTMLInputElement>(null);
+  const valueInputRef = useRef<HTMLTextAreaElement>(null);
   const fetcher = useFetcher();
   const lastSubmission = fetcher.data as any;
 
@@ -438,14 +438,14 @@ export function EditEnvironmentVariablePanel({
 
             <InputGroup fullWidth>
               <Label>Value</Label>
-              <Input
-                {...getInputProps(value, { type: "text", value: false })}
+              <TextArea
+                {...getTextareaProps(value)}
                 ref={valueInputRef}
+                rows={Math.min(12, Math.max(1, draftValue.split("\n").length))}
                 placeholder={variable.isSecret ? "Set new secret value" : "Not set"}
                 value={emptyValueSelected ? "" : draftValue}
                 onChange={(event) => setDraftValue(event.currentTarget.value)}
                 disabled={emptyValueSelected}
-                type={"text"}
                 autoComplete="off"
               />
               {emptyValueSelected && <input type="hidden" name={value.name} value="" />}
@@ -656,7 +656,7 @@ export function InlineValueEditor({
   );
   const [emptyValueSelected, setEmptyValueSelected] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   // The fetcher's data when the save was sent, to tell a new reply from an old one. A create
   // that goes through redirects, which leaves the data as it was.
   const submittedRef = useRef<{ data: unknown } | null>(null);
@@ -738,10 +738,9 @@ export function InlineValueEditor({
       }}
     >
       <div className="flex items-center gap-1">
-        <Input
+        <TextArea
           ref={inputRef}
-          variant="small"
-          fullWidth
+          rows={Math.min(12, Math.max(1, draft.split("\n").length))}
           className="font-mono"
           aria-label={`${key} in ${environmentFullTitle(environment)}`}
           aria-invalid={errors.length > 0 || undefined}
@@ -756,6 +755,11 @@ export function InlineValueEditor({
               event.preventDefault();
               event.stopPropagation();
               onDone();
+            }
+            // Enter saves, as it did in the single-line input; Shift+Enter adds a line.
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (!isSaving) save();
             }
           }}
         />

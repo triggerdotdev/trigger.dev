@@ -59,6 +59,7 @@ import { FormButtons } from "~/components/primitives/FormButtons";
 import { FormError } from "~/components/primitives/FormError";
 import { Hint } from "~/components/primitives/Hint";
 import { Input } from "~/components/primitives/Input";
+import { TextArea } from "~/components/primitives/TextArea";
 import { InputGroup } from "~/components/primitives/InputGroup";
 import { Label } from "~/components/primitives/Label";
 import { Paragraph } from "~/components/primitives/Paragraph";
@@ -1036,16 +1037,44 @@ function VariableField({
         </div>
         <div className={cn("flex items-start gap-1")}>
           <div className="grow space-y-2">
-            <Input
-              id={`${formId}-${baseFieldName}.value`}
-              name={`${baseFieldName}.value`}
-              type={showValue ? "text" : "password"}
-              placeholder="Not set"
-              value={value.value}
-              onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
-              autoFocus={focus === "value"}
-              autoComplete="off"
-            />
+            {/* A textarea: a single-line input drops the line breaks of
+                multi-line values such as PEM keys before submit. Multiline
+                values are always shown, since a textarea cannot be masked. */}
+            {showValue || value.value.includes("\n") ? (
+              <TextArea
+                id={`${formId}-${baseFieldName}.value`}
+                name={`${baseFieldName}.value`}
+                rows={Math.min(12, Math.max(1, value.value.split("\n").length))}
+                placeholder="Not set"
+                value={value.value}
+                onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
+                autoFocus={focus === "value"}
+                autoComplete="off"
+              />
+            ) : (
+              <Input
+                id={`${formId}-${baseFieldName}.value`}
+                name={`${baseFieldName}.value`}
+                type="password"
+                placeholder="Not set"
+                value={value.value}
+                onChange={(e) => onChange({ ...value, value: e.currentTarget.value })}
+                onPaste={(e) => {
+                  // Lone CRs (old Mac line endings) become LF, so the value switches
+                  // to the textarea and keeps its line breaks.
+                  const text = e.clipboardData.getData("text").replace(/\r\n?/g, "\n");
+                  if (!text.includes("\n")) return;
+                  // Insert at the selection, then the field switches to the textarea.
+                  e.preventDefault();
+                  const el = e.currentTarget;
+                  const start = el.selectionStart ?? value.value.length;
+                  const end = el.selectionEnd ?? value.value.length;
+                  onChange({ ...value, value: value.value.slice(0, start) + text + value.value.slice(end) });
+                }}
+                autoFocus={focus === "value"}
+                autoComplete="off"
+              />
+            )}
             <FormError id={fields.value.errorId}>{fields.value.errors}</FormError>
           </div>
           {showDeleteButton && (

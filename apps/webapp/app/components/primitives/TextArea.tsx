@@ -1,10 +1,15 @@
+import { forwardRef } from "react";
 import { cn } from "~/utils/cn";
 
 type TextAreaProps = React.TextareaHTMLAttributes<HTMLTextAreaElement> & {};
 
-export function TextArea({ className, rows, ...props }: TextAreaProps) {
+export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function TextArea(
+  { className, rows, ...props },
+  ref
+) {
   return (
     <textarea
+      ref={ref}
       {...props}
       rows={rows ?? 6}
       className={cn(
@@ -13,4 +18,4 @@ export function TextArea({ className, rows, ...props }: TextAreaProps) {
       )}
     />
   );
-}
+});
