@@ -10,6 +10,7 @@ import { z } from "zod";
 import { scheduleEmail } from "../scheduleEmail.server";
 import { endSessionsIssuedBefore } from "../sessionDuration.server";
 import { checkMfaRateLimit } from "./mfaRateLimiterGlobal.server";
+import { logger } from "~/services/logger.server";
 import type { MfaRateLimiters } from "./mfaRateLimiter.server";
 
 const generateRandomString = createRandomStringGenerator("A-Z", "0-9");
@@ -17,6 +18,16 @@ const generateRandomString = createRandomStringGenerator("A-Z", "0-9");
 const SecretSchema = z.object({
   secret: z.string(),
 });
+
+// TOTP uses HMAC-SHA1 (RFC 6238). Some crypto runtimes refuse it, such as a
+// FIPS provider without SHA-1 HMAC, and verification then throws instead of
+// returning false. Surface that as a clear message rather than a 500.
+class TotpUnavailableError extends ServiceValidationError {
+  constructor() {
+    super("Authenticator codes can't be verified on this server. Use a recovery code instead.");
+    this.name = "TotpUnavailableError";
+  }
+}
 
 export class MultiFactorAuthenticationService {
   #prismaClient: PrismaClient;
@@ -222,14 +233,7 @@ export class MultiFactorAuthenticationService {
     // disable and login verify paths.
     await checkMfaRateLimit(userId, this.rateLimiters);
 
-    const secret = secretResult.secret;
-
-    const otp = createOTP(secret, {
-      digits: 6,
-      period: 30,
-    });
-
-    const isValid = await otp.verify(totpCode);
+    const isValid = await this.#checkTotp(secretResult.secret, totpCode);
 
     if (!isValid) {
       return { success: false };
@@ -304,14 +308,16 @@ export class MultiFactorAuthenticationService {
       return false;
     }
 
-    const secret = secretResult.secret;
+    return this.#checkTotp(secretResult.secret, totpCode);
+  }
 
-    const isValid = await createOTP(secret, {
-      digits: 6,
-      period: 30,
-    }).verify(totpCode);
-
-    return isValid;
+  async #checkTotp(secret: string, totpCode: string) {
+    try {
+      return await createOTP(secret, { digits: 6, period: 30 }).verify(totpCode);
+    } catch (error) {
+      logger.error("TOTP verification failed in the crypto runtime", { error });
+      throw new TotpUnavailableError();
+    }
   }
 
   async #verifyRecoveryCode(
@@ -354,7 +360,16 @@ export class MultiFactorAuthenticationService {
     }
 
     // Verify the TOTP code
-    const isValid = await this.#verifyTotpCode(user, user.mfaSecretReference, totpCode);
+    let isValid: boolean;
+    try {
+      isValid = await this.#verifyTotpCode(user, user.mfaSecretReference, totpCode);
+    } catch (error) {
+      // Keep the user on the MFA page so they can switch to a recovery code.
+      if (error instanceof TotpUnavailableError) {
+        return { success: false, error: error.message };
+      }
+      throw error;
+    }
 
     if (!isValid) {
       return {
