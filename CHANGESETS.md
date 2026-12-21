@@ -8,7 +8,7 @@ Changesets and `.server-changes/` files are user-facing release notes, not a cat
 
 One note per feature, not per PR: a feature built over several PRs gets one note, on the PR that makes it available. A version bump on its own never needs a changeset, because the public packages are released together.
 
-To add a changeset, use `pnpm run changeset:add` and follow the [Changesets adding-a-changeset guide](https://github.com/changesets/changesets/blob/main/docs/adding-a-changeset.md). Please only ever select one of our public packages when adding a changeset.
+To add a changeset, use `pnpm run changeset:add` and follow the [Changesets adding-a-changeset guide](https://github.com/changesets/changesets/blob/main/docs/guide/writing-changesets.md). Please only ever select one of our public packages when adding a changeset.
 
 ## Adding a server change (server-only changes)
 
