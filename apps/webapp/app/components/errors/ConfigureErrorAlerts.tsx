@@ -1,4 +1,4 @@
-import { getFormProps, getInputProps, useForm } from "@conform-to/react";
+import { getFormProps, getInputProps, type SubmissionResult, useForm } from "@conform-to/react";
 import { GlobeLinesIcon } from "~/assets/icons/GlobeLinesIcon";
 import { parseWithZod } from "~/utils/conform";
 import { EnvelopeIcon, HashtagIcon, LockClosedIcon, XMarkIcon } from "@heroicons/react/20/solid";
@@ -70,11 +70,12 @@ export function ConfigureErrorAlerts({
   formAction,
 }: ConfigureErrorAlertsProps) {
   const organization = useOrganization();
-  const fetcher = useFetcher<{ ok?: boolean }>();
+  const fetcher = useFetcher<{ ok: true } | SubmissionResult<string[]>>();
   const navigate = useNavigate();
   const toast = useToast();
   const location = useOptimisticLocation();
   const isSubmitting = fetcher.state !== "idle";
+  const lastResult = fetcher.data && !("ok" in fetcher.data) ? fetcher.data : undefined;
 
   const [selectedSlackChannelValue, setSelectedSlackChannelValue] = useState<string | undefined>(
     existingSlackChannel
@@ -96,7 +97,13 @@ export function ConfigureErrorAlerts({
 
   const hasHandledSuccess = useRef(false);
   useEffect(() => {
-    if (fetcher.state === "idle" && fetcher.data?.ok && !hasHandledSuccess.current) {
+    if (
+      fetcher.state === "idle" &&
+      fetcher.data &&
+      "ok" in fetcher.data &&
+      fetcher.data.ok &&
+      !hasHandledSuccess.current
+    ) {
       hasHandledSuccess.current = true;
       toast.success("Alert settings saved");
       navigate(closeHref, { replace: true });
@@ -115,6 +122,7 @@ export function ConfigureErrorAlerts({
 
   const [form, fields] = useForm<z.infer<typeof ErrorAlertsFormSchema>>({
     id: "configure-error-alerts",
+    lastResult,
     onValidate({ formData }) {
       return parseWithZod(formData, { schema: ErrorAlertsFormSchema });
     },
@@ -181,6 +189,7 @@ export function ConfigureErrorAlerts({
                       <FormError id={emailField.errorId}>{emailField.errors}</FormError>
                     </Fragment>
                   ))}
+                  <FormError id={emails.errorId}>{emails.errors}</FormError>
                 </InputGroup>
               ) : (
                 <Callout variant="warning">
@@ -335,11 +344,12 @@ export function ConfigureErrorAlerts({
                     <FormError id={webhookField.errorId}>{webhookField.errors}</FormError>
                   </Fragment>
                 ))}
+                <FormError id={webhooks.errorId}>{webhooks.errors}</FormError>
                 <Hint>We'll issue POST requests to these URLs with a JSON payload.</Hint>
               </InputGroup>
             </div>
 
-            <FormError>{form.errors}</FormError>
+            <FormError id={form.errorId}>{form.errors}</FormError>
           </Fieldset>
         </div>
 
