@@ -35,6 +35,11 @@ vi.mock("~/v3/services/alerts/createAlertChannel.server", async () => {
         if (options.channel.integrationId === "int_foreign") {
           throw new ServiceValidationError("Slack integration not found");
         }
+        if (options.channel.type === "WEBHOOK" && options.channel.url.includes("192.168.1.20")) {
+          throw new ServiceValidationError(
+            "Webhook URL points at a private/loopback/link-local address: 192.168.1.20"
+          );
+        }
         if (
           options.authorizedChannel === null &&
           created.channels.some((c) => c.deduplicationKey === options.deduplicationKey)
@@ -88,6 +93,23 @@ describe("error alerts action", () => {
 
     const json = await response.json();
     expect(json.error[""]).toEqual(["Slack integration not found"]);
+    expect(created.channels).toEqual([]);
+  });
+
+  it("returns a webhooks field error when the webhook URL is rejected", async () => {
+    const body = new FormData();
+    body.append("webhooks", "http://192.168.1.20/hook");
+
+    const response = await action({
+      request: new Request("http://localhost/errors", { method: "POST", body }),
+      params: { organizationSlug: "org", projectParam: "proj", envParam: "prod" },
+      context: {},
+    } as any);
+
+    const json = await response.json();
+    expect(json.error.webhooks).toEqual([
+      "Webhook URL points at a private/loopback/link-local address: 192.168.1.20",
+    ]);
     expect(created.channels).toEqual([]);
   });
 });
