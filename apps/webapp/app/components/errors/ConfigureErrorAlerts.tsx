@@ -349,7 +349,7 @@ export function ConfigureErrorAlerts({
               </InputGroup>
             </div>
 
-            <FormError>{form.errors}</FormError>
+            <FormError id={form.errorId}>{form.errors}</FormError>
           </Fieldset>
         </div>
 

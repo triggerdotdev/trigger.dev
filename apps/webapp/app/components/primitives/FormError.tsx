@@ -14,6 +14,7 @@ export function FormError({
 }) {
   return children ? (
     <motion.div
+      role="alert"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.3 }}
