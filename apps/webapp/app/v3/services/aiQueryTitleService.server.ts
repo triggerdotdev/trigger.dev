@@ -54,6 +54,10 @@ Examples:
         },
       });
 
+      if (result.finishReason === "length") {
+        return { success: false, error: "Generated title was truncated" };
+      }
+
       const title = result.text.trim();
 
       if (!title) {
