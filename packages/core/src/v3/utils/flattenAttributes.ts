@@ -5,6 +5,11 @@ export const CIRCULAR_REFERENCE_SENTINEL = "$@circular((";
 
 const DEFAULT_MAX_DEPTH = 128;
 
+// A shared object is flattened under every key it appears under, so a deeply shared graph
+// expands exponentially. Bound the repeat expansions; a first visit is never counted, so an
+// ordinary payload with many objects in it is not truncated.
+const DEFAULT_MAX_REPEATED_VISITS = 1_000;
+
 // This property name would let a crafted key walk into Object.prototype during
 // reconstruction and pollute the shared process.
 const PROTOTYPE_POLLUTION_KEY = "__proto__";
@@ -23,7 +28,11 @@ export function flattenAttributes(
 }
 
 class AttributeFlattener {
-  private seen: WeakSet<object> = new WeakSet();
+  // Only the objects on the current branch. Two properties can reference the same object
+  // without being a cycle, so only an ancestor means we have looped back on ourselves.
+  private ancestors: WeakSet<object> = new WeakSet();
+  private expanded: WeakSet<object> = new WeakSet();
+  private repeatedVisits = 0;
   private attributeCounter: number = 0;
   private result: Attributes = {};
 
@@ -191,14 +200,24 @@ class AttributeFlattener {
     }
 
     // Check for circular reference
-    if (obj !== null && typeof obj === "object" && this.seen.has(obj)) {
+    if (obj !== null && typeof obj === "object" && this.ancestors.has(obj)) {
       this.addAttribute(prefix || "", CIRCULAR_REFERENCE_SENTINEL);
       return;
     }
 
-    // Add object to seen set
     if (obj !== null && typeof obj === "object") {
-      this.seen.add(obj);
+      if (this.expanded.has(obj)) {
+        if (this.repeatedVisits++ >= DEFAULT_MAX_REPEATED_VISITS) {
+          return;
+        }
+      } else {
+        this.expanded.add(obj);
+      }
+    }
+
+    // Track this object for the branch we are about to walk
+    if (obj !== null && typeof obj === "object") {
+      this.ancestors.add(obj);
     }
 
     for (const [key, value] of Object.entries(obj)) {
@@ -218,6 +237,11 @@ class AttributeFlattener {
       } else {
         this.#processValue(value, newPrefix, depth);
       }
+    }
+
+    // Leaving the branch: a sibling may still reference this same object
+    if (obj !== null && typeof obj === "object") {
+      this.ancestors.delete(obj);
     }
   }
 
