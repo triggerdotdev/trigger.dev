@@ -3187,14 +3187,14 @@ function createSearchQueryForListRuns(query?: ListRunsQueryParams): URLSearchPar
       searchParams.append("filter[isTest]", String(query.isTest));
     }
 
-    if (query.from) {
+    if (query.from!=null) {
       searchParams.append(
         "filter[createdAt][from]",
         query.from instanceof Date ? query.from.getTime().toString() : query.from.toString()
       );
     }
 
-    if (query.to) {
+    if (query.to!=null) {
       searchParams.append(
         "filter[createdAt][to]",
         query.to instanceof Date ? query.to.getTime().toString() : query.to.toString()
