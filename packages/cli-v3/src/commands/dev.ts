@@ -71,11 +71,19 @@ const DevCommandOptions = CommonCommandOptions.extend({
   maxConcurrentRuns: z.coerce.number().optional(),
   analyze: z.boolean().default(false),
   disableWarnings: z.boolean().default(false),
-  skipMCPInstall: z.boolean().default(false),
+  skipMcpInstall: z.boolean().default(false),
+  skipMCPInstall: z.boolean().optional(),
   skipRulesInstall: z.boolean().default(false),
 });
 
+export { DevCommandOptions };
 export type DevCommandOptions = z.infer<typeof DevCommandOptions>;
+
+export function shouldSkipMcpInstall(
+  options: Pick<DevCommandOptions, "skipMcpInstall" | "skipMCPInstall">
+): boolean {
+  return Boolean(options.skipMcpInstall || options.skipMCPInstall);
+}
 
 export function configureDevCommand(program: Command) {
   // `dev` is the root command that defaults to the `start` subcommand,
@@ -190,7 +198,7 @@ async function devCommand(options: DevCommandOptions) {
   // Only show these install prompts to a person. Some coding agents (e.g. Cursor) run commands
   // in a real terminal, so a TTY alone doesn't mean someone is there to answer them.
   if (process.stdout.isTTY && !isAgent) {
-    const skipMCPInstall = typeof options.skipMCPInstall === "boolean" && options.skipMCPInstall;
+    const skipMCPInstall = shouldSkipMcpInstall(options);
 
     if (!skipMCPInstall) {
       const hasSeenMCPInstallPrompt = readConfigHasSeenMCPInstallPrompt();
