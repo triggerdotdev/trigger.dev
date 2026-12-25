@@ -1192,6 +1192,9 @@ export const QueryResultsChart = memo(function QueryResultsChart({
   };
 
   const showLegend = sortedSeries.length > 0;
+  // Cross-series averaging across multiple unstacked series (e.g. completed % and failed %)
+  // produces a misleading headline value, so hide the summary row while keeping per-series values.
+  const showLegendTotal = !(config.aggregation === "avg" && !stacked && sortedSeries.length > 1);
 
   if (chartType === "bar") {
     return (
@@ -1204,6 +1207,7 @@ export const QueryResultsChart = memo(function QueryResultsChart({
           visibleSeries={chartVisibleSeries}
           labelFormatter={legendLabelFormatter}
           showLegend={showLegend}
+          legendShowTotal={showLegendTotal}
           maxLegendItems={fullLegend ? Infinity : 5}
           legendAggregation={config.aggregation}
           legendValueFormatter={tooltipValueFormatter}
@@ -1237,6 +1241,7 @@ export const QueryResultsChart = memo(function QueryResultsChart({
         visibleSeries={chartVisibleSeries}
         labelFormatter={legendLabelFormatter}
         showLegend={showLegend}
+        legendShowTotal={showLegendTotal}
         maxLegendItems={fullLegend ? Infinity : 5}
         legendAggregation={config.aggregation}
         legendValueFormatter={tooltipValueFormatter}
