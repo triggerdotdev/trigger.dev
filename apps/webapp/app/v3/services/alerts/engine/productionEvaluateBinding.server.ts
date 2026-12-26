@@ -1,4 +1,5 @@
 import type { Alert } from "../storage/alertStore.server";
+import { parseClickhouseDateTime } from "../clickhouseDateTime";
 import {
   type AlertCapability,
   alertParamsSchema,
@@ -184,7 +185,7 @@ function rowTime(
 ): Date | undefined {
   const value = timeColumns.map((col) => row?.[col]).find((v) => typeof v === "string");
   if (typeof value !== "string") return undefined;
-  const parsed = new Date(`${value.replace(" ", "T")}Z`);
+  const parsed = parseClickhouseDateTime(value);
   return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 }
 
