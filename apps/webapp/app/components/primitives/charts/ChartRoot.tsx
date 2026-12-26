@@ -44,6 +44,8 @@ export type ChartRootProps = {
   legendClassName?: string;
   /** Show the total/header row in the legend. Defaults to true. */
   legendShowTotal?: boolean;
+  /** When the legend total is hidden, still show the formatted x-axis label in the legend header on hover. Defaults to false. */
+  legendShowHoverLabel?: boolean;
   /** When true, chart fills its parent container height and distributes space between chart and legend */
   fillContainer?: boolean;
   /** Content rendered between the chart and the legend */
@@ -93,6 +95,7 @@ export function ChartRoot({
   legendScrollable = false,
   legendClassName,
   legendShowTotal,
+  legendShowHoverLabel,
   fillContainer = false,
   beforeLegend,
   children,
@@ -122,6 +125,7 @@ export function ChartRoot({
         legendScrollable={legendScrollable}
         legendClassName={legendClassName}
         legendShowTotal={legendShowTotal}
+        legendShowHoverLabel={legendShowHoverLabel}
         fillContainer={fillContainer}
         beforeLegend={beforeLegend}
       >
@@ -143,6 +147,8 @@ type ChartRootInnerProps = {
   legendScrollable?: boolean;
   legendClassName?: string;
   legendShowTotal?: boolean;
+  /** When the legend total is hidden, still show the formatted x-axis label in the legend header on hover. Defaults to false. */
+  legendShowHoverLabel?: boolean;
   fillContainer?: boolean;
   beforeLegend?: React.ReactNode;
   children: React.ComponentProps<typeof RechartsPrimitive.ResponsiveContainer>["children"];
@@ -160,6 +166,7 @@ function ChartRootInner({
   legendScrollable = false,
   legendClassName,
   legendShowTotal,
+  legendShowHoverLabel,
   fillContainer = false,
   beforeLegend,
   children,
@@ -201,6 +208,7 @@ function ChartRootInner({
           scrollable={legendScrollable}
           className={legendClassName}
           showTotal={legendShowTotal}
+          showHoverLabel={legendShowHoverLabel}
         />
       )}
     </div>
