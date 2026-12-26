@@ -127,6 +127,9 @@ const overviewDashboard: BuiltInDashboard = {
           sortDirection: "asc",
           aggregation: "avg",
           seriesColors: { failed: "#f43f5e" },
+          // Two rates have no meaningful total: the average of the completed and failed lines is
+          // neither the success rate nor anything else a reader would want.
+          showTotal: false,
         },
       },
       Kh0w0fjy: {

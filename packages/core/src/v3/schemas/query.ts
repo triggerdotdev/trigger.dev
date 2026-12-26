@@ -150,6 +150,11 @@ export const DashboardChartConfig = z.object({
   sortByColumn: z.string().nullable(),
   sortDirection: DashboardSortDirection,
   aggregation: DashboardChartAggregation,
+  /**
+   * Whether the legend shows a total across every series. A chart of two rates, such as a success
+   * rate split into completed and failed, has no meaningful total, so it can switch this off.
+   */
+  showTotal: z.boolean().optional(),
   seriesColors: z.record(z.string(), z.string()).optional(),
 });
 export type DashboardChartConfig = z.infer<typeof DashboardChartConfig>;

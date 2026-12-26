@@ -1206,6 +1206,7 @@ export const QueryResultsChart = memo(function QueryResultsChart({
           showLegend={showLegend}
           maxLegendItems={fullLegend ? Infinity : 5}
           legendAggregation={config.aggregation}
+          legendShowTotal={config.showTotal ?? true}
           legendValueFormatter={tooltipValueFormatter}
           minHeight="300px"
           fillContainer
@@ -1239,6 +1240,7 @@ export const QueryResultsChart = memo(function QueryResultsChart({
         showLegend={showLegend}
         maxLegendItems={fullLegend ? Infinity : 5}
         legendAggregation={config.aggregation}
+        legendShowTotal={config.showTotal ?? true}
         legendValueFormatter={tooltipValueFormatter}
         minHeight="300px"
         fillContainer

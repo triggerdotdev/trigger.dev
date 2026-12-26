@@ -85,3 +85,47 @@ describe("query chart series rendering", () => {
     }
   );
 });
+
+describe("chart legend total", () => {
+  const config: ChartConfiguration = {
+    chartType: "line",
+    xAxisColumn: "bucket",
+    yAxisColumns: ["failed", "completed"],
+    groupByColumn: null,
+    stacked: false,
+    sortByColumn: null,
+    sortDirection: "asc",
+    aggregation: "avg",
+  };
+
+  const rows = [
+    { bucket: "10:00", completed: 68.6, failed: 17.1 },
+    { bucket: "11:00", completed: 81, failed: 16.7 },
+  ];
+
+  function render(overrides: Partial<ChartConfiguration>) {
+    const container = document.createElement("div");
+    container.innerHTML = renderToStaticMarkup(
+      createElement(QueryResultsChart, {
+        rows,
+        columns: [],
+        config: { ...config, ...overrides },
+        fullLegend: true,
+      })
+    );
+    return container;
+  }
+
+  it("labels the headline with the aggregation by default", () => {
+    expect(render({}).textContent).toContain("Average");
+  });
+
+  it("leaves the headline out when the chart asks for no total", () => {
+    const container = render({ showTotal: false });
+
+    expect(container.textContent).not.toContain("Average");
+    // The series are still in the legend, only the headline is gone
+    expect(container.textContent).toContain("completed");
+    expect(container.textContent).toContain("failed");
+  });
+});
