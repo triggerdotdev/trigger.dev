@@ -34,6 +34,11 @@ export type ChartLegendCompoundProps = {
   scrollable?: boolean;
   /** Show the total/header row above the legend items. Defaults to true. */
   showTotal?: boolean;
+  /**
+   * When `showTotal` is false, still show the header row while hovering, with only the
+   * formatted x-axis label (no aggregate value). Hidden at rest. Defaults to false.
+   */
+  showHoverLabel?: boolean;
 };
 
 /**
@@ -58,6 +63,7 @@ export function ChartLegendCompound({
   onViewAllLegendItems,
   scrollable = false,
   showTotal = true,
+  showHoverLabel = false,
 }: ChartLegendCompoundProps) {
   const { config, dataKey, dataKeys, highlight, labelFormatter } = useChartContext();
   const activePayload = useActivePayload();
@@ -169,6 +175,10 @@ export function ChartLegendCompound({
   }
 
   const isHovering = (activePayload?.length ?? 0) > 0;
+  // Hover-only header: the formatted x-axis label, never the resting aggregation label.
+  const hoverLabel =
+    isHovering && currentTotalLabel !== effectiveTotalLabel ? currentTotalLabel : null;
+  const showHoverOnlyHeader = !showTotal && showHoverLabel && hoverLabel != null;
 
   return (
     <div
@@ -179,7 +189,7 @@ export function ChartLegendCompound({
       )}
     >
       {/* Total row */}
-      {showTotal && (
+      {showTotal ? (
         <>
           <div
             className={cn(
@@ -204,7 +214,16 @@ export function ChartLegendCompound({
           {/* Separator */}
           <div className="mx-2 my-1 shrink-0 border-t border-grid-dimmed" />
         </>
-      )}
+      ) : showHoverOnlyHeader ? (
+        <>
+          <div className="flex w-full shrink-0 items-center justify-between gap-2 rounded px-2 py-1 text-text-bright transition">
+            <span className="font-medium">{hoverLabel}</span>
+          </div>
+
+          {/* Separator */}
+          <div className="mx-2 my-1 shrink-0 border-t border-grid-dimmed" />
+        </>
+      ) : null}
 
       {/* Legend items - scrollable when scrollable prop is true */}
       <div
