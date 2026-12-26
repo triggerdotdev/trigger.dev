@@ -1,4 +1,5 @@
 import { getCapability, type Condition } from "@internal/alert-contracts";
+import { parseClickhouseDateTime } from "./clickhouseDateTime";
 import { z } from "zod";
 import { env } from "~/env.server";
 import { querySchemas } from "~/v3/querySchemas";
@@ -65,7 +66,7 @@ function rejected(reason: string): PreviewQueryResponse {
 
 function rowTimeIso(value: unknown): string {
   if (typeof value !== "string") return String(value ?? "");
-  const parsed = new Date(`${value.replace(" ", "T")}Z`);
+  const parsed = parseClickhouseDateTime(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toISOString();
 }
 
