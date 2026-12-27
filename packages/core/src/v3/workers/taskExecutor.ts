@@ -1362,7 +1362,7 @@ export class TaskExecutor {
         status: "retry",
         retry: {
           timestamp: result.retryAt.getTime(),
-          delay: result.retryAt.getTime() - Date.now(),
+          delay: Math.max(0, result.retryAt.getTime() - Date.now()),
         },
         error: result.error,
       };
