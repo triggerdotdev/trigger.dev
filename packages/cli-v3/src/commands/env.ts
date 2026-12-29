@@ -615,6 +615,6 @@ const serializeDotenvValue = (v: unknown): string => {
 
   const s = String(v);
   // Quote when unsafe chars present: whitespace, equals, newlines, comments, quotes, backslashes
-  const needsQuotes = /[\s#"'`\\=\n\r]/.test(s) || s === "";
-  return needsQuotes ? JSON.stringify(s) : s;
+  const needsQuotes = /[\s#"'`\\=\n\r$]/.test(s) || s === "";
+  return needsQuotes ? JSON.stringify(s).replace(/\$/g, "\\$") : s;
 };
