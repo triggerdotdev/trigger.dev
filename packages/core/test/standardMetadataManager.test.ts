@@ -263,6 +263,33 @@ describe("StandardMetadataManager", () => {
     expect(updatesReceived).toBe(2);
   });
 
+  test("a change queued during a slow flush is not overwritten by that flush's response", async () => {
+    // Catches: the response to a flush replacing the local store wholesale, so a
+    // change made while the request was in flight (still queued, not yet sent)
+    // disappears from `get()`, and setting the key back to the flushed value is
+    // then skipped as a no-op against the regressed store and never sent.
+    const release = holdFromNow();
+    manager.set("status", "processing");
+    const slow = manager.flush();
+    await waitUntil(() => updatesReceived === 1);
+
+    manager.set("status", "done");
+    expect(manager.getKey("status")).toBe("done");
+    release();
+    await slow;
+
+    expect(manager.getKey("status")).toBe("done");
+
+    // Setting it back to the value the slow flush sent is a real change again.
+    holdUpdates = undefined;
+    await manager.flush();
+    manager.set("status", "processing");
+    await manager.flush();
+
+    expect(updatesReceived).toBe(3);
+    expect(manager.getKey("status")).toBe("processing");
+  });
+
   test("stopping the periodic flush stops it while a tick's own request is in flight", async () => {
     // Catches: a tick whose request was in flight when `stopPeriodicFlush()` ran
     // scheduling the next tick when it lands, so periodic flushing outlives the stop.
