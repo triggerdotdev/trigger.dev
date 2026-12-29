@@ -406,7 +406,21 @@ export class StandardMetadataManager implements RunMetadataManager {
 
       // A response to an earlier run's request (settling after a `reset()`) is
       // not this run's metadata.
-      if (this.runId === runId) this.store = response.metadata;
+      if (this.runId === runId) {
+        // Changes queued while this request was in flight are newer than the
+        // response, which doesn't include them yet. Reapply them on top so
+        // `get()` doesn't regress to the flushed values (and a later change
+        // back to one of those values isn't skipped as a no-op), while still
+        // picking up anything else the response carries.
+        const queued = Array.from(this.queuedOperations);
+        this.store =
+          queued.length > 0
+            ? (applyMetadataOperations(response.metadata, queued).newMetadata as Record<
+                string,
+                DeserializedJson
+              >)
+            : response.metadata;
+      }
     } catch (error) {
       console.error("Failed to flush metadata", error);
     }
