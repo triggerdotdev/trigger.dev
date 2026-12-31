@@ -41,8 +41,9 @@ const FORK_ENV_KEYS = [
   "TRIGGER_OTEL_ATTRIBUTE_PER_EVENT_COUNT_LIMIT",
 ] as const;
 
-// libuv reads its settings (UV_THREADPOOL_SIZE, UV_USE_IO_URING and others) when it starts.
-const FORK_ENV_PREFIXES = ["UV_"] as const;
+// libuv (UV_THREADPOOL_SIZE, UV_USE_IO_URING and others) and the memory allocator (MALLOC_ARENA_MAX
+// in glibc, MALLOC_CONF in jemalloc and others) read their settings when they start.
+const FORK_ENV_PREFIXES = ["UV_", "MALLOC_"] as const;
 
 // With NODE_USE_ENV_PROXY set, Node reads the proxy settings only at process start. Proxy URLs can
 // carry credentials, so these go in the fork env only when the run opts in.

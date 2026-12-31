@@ -48,8 +48,8 @@ describe("forkEnvFromRunEnv", () => {
     expect(forkEnvFromRunEnv({ TRIGGER_LOG_LEVEL: "" })).toEqual({ TRIGGER_LOG_LEVEL: "" });
   });
 
-  // Catches: Node, OpenSSL, libuv or loader settings from the run not applying because they arrive after startup.
-  it("keeps the startup-only settings and every libuv variable", () => {
+  // Catches: Node, OpenSSL, libuv, malloc or loader settings from the run not applying because they arrive after startup.
+  it("keeps the startup-only settings and every libuv and malloc variable", () => {
     const startupEnv = {
       TZ: "Europe/London",
       LD_PRELOAD: "/app/lib/libjemalloc.so",
@@ -59,6 +59,8 @@ describe("forkEnvFromRunEnv", () => {
       NODE_ICU_DATA: "/app/icu",
       UV_THREADPOOL_SIZE: "16",
       UV_USE_IO_URING: "0",
+      MALLOC_ARENA_MAX: "2",
+      MALLOC_CONF: "narenas:2",
     };
 
     expect(forkEnvFromRunEnv({ ...startupEnv, TRIGGER_SECRET_KEY: "secret" })).toEqual(startupEnv);
