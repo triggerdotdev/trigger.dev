@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -535,7 +536,8 @@ describe("TaskRunProcessProvider preload", () => {
 
 describe("TaskRunProcessProvider cancel", () => {
   // Catches: the next run getting a process that is killed when the last run's cancel finishes, or
-  // the last run's onCancel hook being cut short to make room for the next run.
+  // the last run's onCancel hook being cut short to make room for the next run, or both processes
+  // running at once in a container sized for one.
   it.each([
     { when: "before", cancelFirst: true },
     { when: "after", cancelFirst: false },
@@ -545,12 +547,18 @@ describe("TaskRunProcessProvider cancel", () => {
       const dir = await mkdtemp(join(tmpdir(), "task-run-process-provider-"));
       onTestFinished(() => rm(dir, { recursive: true, force: true }));
       const workerEntryPoint = join(dir, "child.mjs");
+      const hookDone = join(dir, "hook-done");
       // Takes a second to answer a cancel, like a task with a slow onCancel hook.
       await writeFile(
         workerEntryPoint,
-        `process.on("message", ({ id, message }) => {
+        `import { writeFileSync } from "node:fs";
+        process.on("message", ({ id, message }) => {
           const ack = () => process.send({ type: "ACK", id, message: {} });
-          setTimeout(ack, message.type === "CANCEL" ? 1000 : 0);
+          if (message.type !== "CANCEL") return ack();
+          setTimeout(() => {
+            writeFileSync(${JSON.stringify(hookDone)}, "");
+            ack();
+          }, 1000);
         });\n`
       );
       const { provider } = createProvider(
@@ -565,11 +573,12 @@ describe("TaskRunProcessProvider cancel", () => {
 
       const second = await provider.getProcess({ taskRunEnv: {} });
       expect(second).not.toBe(first);
-      expect(first.isBeingKilled).toBe(false);
+      expect(second.isHealthy).toBe(true);
+      expect(existsSync(hookDone)).toBe(true);
+      // Throws once the process is gone.
+      expect(() => process.kill(first.pid!, 0)).toThrow();
 
       await cancelling;
-      expect(first.isHealthy).toBe(false);
-      expect(second.isHealthy).toBe(true);
     }
   );
 });

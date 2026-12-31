@@ -245,9 +245,11 @@ export class TaskRunProcessProvider {
 
     const existingPersistentProcess = this.persistentProcess;
 
-    // Clean up old persistent process if it exists. One being cancelled stops by itself, once its
-    // onCancel hooks are done.
-    if (existingPersistentProcess && !existingPersistentProcess.isBeingCancelled) {
+    // Clean up old persistent process if it exists
+    if (existingPersistentProcess) {
+      // Lets the onCancel hooks finish, and keeps two task processes from sharing the container's
+      // memory
+      await existingPersistentProcess.waitForCancel();
       await this.cleanupProcess(existingPersistentProcess);
     }
 
