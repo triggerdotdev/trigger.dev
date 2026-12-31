@@ -58,7 +58,7 @@ export class TaskRunProcessPool {
 
     // Try to reuse an existing process if enabled
     if (this.options.enableProcessReuse) {
-      const reusableProcess = this.findReusableProcess(version);
+      const reusableProcess = this.findReusableProcess(version, machineResources);
       if (reusableProcess) {
         const availableCount = this.availableProcessesByVersion.get(version)?.length || 0;
         const busyCount = this.busyProcessesByVersion.get(version)?.size || 0;
@@ -197,9 +197,18 @@ export class TaskRunProcessPool {
     }
   }
 
-  private findReusableProcess(version: string): TaskRunProcess | undefined {
+  private findReusableProcess(
+    version: string,
+    machine: MachinePresetResources
+  ): TaskRunProcess | undefined {
     const availableProcesses = this.availableProcessesByVersion.get(version) || [];
-    return availableProcesses.find((process) => this.isProcessHealthy(process));
+    // The heap limit is fixed when a process starts, so only reuse one started for the same machine
+    return availableProcesses.find(
+      (process) =>
+        this.isProcessHealthy(process) &&
+        process.options.machineResources.cpu === machine.cpu &&
+        process.options.machineResources.memory === machine.memory
+    );
   }
 
   private shouldReuseProcess(process: TaskRunProcess, version: string): boolean {
