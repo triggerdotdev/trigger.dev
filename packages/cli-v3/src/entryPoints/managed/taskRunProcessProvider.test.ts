@@ -1,6 +1,9 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createServer } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SemanticInternalAttributes, type WorkerManifest } from "@trigger.dev/core/v3";
 import {
   createPreloadWorkerDir,
@@ -528,4 +531,45 @@ describe("TaskRunProcessProvider preload", () => {
 
     expect(await provider.awaitPreload(preloaded)).toBe(false);
   }, 60_000);
+});
+
+describe("TaskRunProcessProvider cancel", () => {
+  // Catches: the next run getting a process that is killed when the last run's cancel finishes, or
+  // the last run's onCancel hook being cut short to make room for the next run.
+  it.each([
+    { when: "before", cancelFirst: true },
+    { when: "after", cancelFirst: false },
+  ])(
+    "doesn't reuse a process that is cancelled just $when it is returned",
+    async ({ cancelFirst }) => {
+      const dir = await mkdtemp(join(tmpdir(), "task-run-process-provider-"));
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      const workerEntryPoint = join(dir, "child.mjs");
+      // Takes a second to answer a cancel, like a task with a slow onCancel hook.
+      await writeFile(
+        workerEntryPoint,
+        `process.on("message", ({ id, message }) => {
+          const ack = () => process.send({ type: "ACK", id, message: {} });
+          setTimeout(ack, message.type === "CANCEL" ? 1000 : 0);
+        });\n`
+      );
+      const { provider } = createProvider(
+        { configPath: "trigger.config.ts", tasks: [], workerEntryPoint, runtime: "node" },
+        true
+      );
+
+      const first = await provider.getProcess({ taskRunEnv: {} });
+      let cancelling = cancelFirst ? first.cancel() : undefined;
+      await provider.returnProcess(first);
+      cancelling ??= first.cancel();
+
+      const second = await provider.getProcess({ taskRunEnv: {} });
+      expect(second).not.toBe(first);
+      expect(first.isBeingKilled).toBe(false);
+
+      await cancelling;
+      expect(first.isHealthy).toBe(false);
+      expect(second.isHealthy).toBe(true);
+    }
+  );
 });

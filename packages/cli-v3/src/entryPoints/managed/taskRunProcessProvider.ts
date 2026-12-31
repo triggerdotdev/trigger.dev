@@ -245,8 +245,9 @@ export class TaskRunProcessProvider {
 
     const existingPersistentProcess = this.persistentProcess;
 
-    // Clean up old persistent process if it exists
-    if (existingPersistentProcess) {
+    // Clean up old persistent process if it exists. One being cancelled stops by itself, once its
+    // onCancel hooks are done.
+    if (existingPersistentProcess && !existingPersistentProcess.isBeingCancelled) {
       await this.cleanupProcess(existingPersistentProcess);
     }
 
@@ -504,12 +505,17 @@ export class TaskRunProcessProvider {
     return (
       !!this.persistentProcess &&
       this.executionCount < this.processKeepAliveMaxExecutionCount &&
-      this.persistentProcess.isHealthy
+      this.persistentProcess.isHealthy &&
+      !this.persistentProcess.isBeingCancelled
     );
   }
 
   private shouldKeepProcessAlive(process: TaskRunProcess): boolean {
-    return this.executionCount < this.processKeepAliveMaxExecutionCount && process.isHealthy;
+    return (
+      this.executionCount < this.processKeepAliveMaxExecutionCount &&
+      process.isHealthy &&
+      !process.isBeingCancelled
+    );
   }
 
   private async cleanupProcess(taskRunProcess: TaskRunProcess): Promise<void> {

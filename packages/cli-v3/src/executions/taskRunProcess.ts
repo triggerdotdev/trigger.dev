@@ -705,6 +705,11 @@ export class TaskRunProcess {
     return this._isBeingKilled || this._child?.killed;
   }
 
+  /** A cancel always ends by stopping the process, so it must not get another run. */
+  get isBeingCancelled() {
+    return this._isBeingCancelled;
+  }
+
   get isBeingSuspended() {
     return this._isBeingSuspended;
   }
