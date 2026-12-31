@@ -97,6 +97,7 @@ export class TaskRunProcess {
   private _gracefulExitTimeoutElapsed: boolean = false;
   private _isBeingKilled: boolean = false;
   private _isBeingCancelled: boolean = false;
+  private _cancellation?: Promise<void>;
   private _isBeingSuspended: boolean = false;
   private _isMaxDurationExceeded: boolean = false;
   private _maxDurationInfo?: { maxDurationInSeconds: number; elapsedTimeInSeconds: number };
@@ -135,7 +136,17 @@ export class TaskRunProcess {
   async cancel() {
     this._isPreparedForNextRun = false;
     this._isBeingCancelled = true;
+    this._cancellation = this.#cancelAndTerminate();
 
+    await this._cancellation;
+  }
+
+  /** Waits until a pending cancel has run its onCancel hooks and stopped the process. */
+  async waitForCancel() {
+    await this._cancellation;
+  }
+
+  async #cancelAndTerminate() {
     try {
       await this.#cancel();
     } catch (_err) {}
@@ -703,6 +714,11 @@ export class TaskRunProcess {
 
   get isBeingKilled() {
     return this._isBeingKilled || this._child?.killed;
+  }
+
+  /** A cancel always ends by stopping the process, so it must not get another run. */
+  get isBeingCancelled() {
+    return this._isBeingCancelled;
   }
 
   get isBeingSuspended() {

@@ -234,7 +234,7 @@ export class TaskRunProcessPool {
 
   private isProcessHealthy(process: TaskRunProcess): boolean {
     // Basic health checks - we can expand this later
-    return process.isHealthy;
+    return process.isHealthy && !process.isBeingCancelled;
   }
 
   private startIdleTimer(process: TaskRunProcess, version: string): void {
